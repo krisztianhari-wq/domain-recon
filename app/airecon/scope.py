@@ -3,7 +3,7 @@
 - Bővítés: az ügynök szabadon vehet fel új hostot / domaint / IP-t, de a seedtől legfeljebb `max_depth`
   lépésre (a seed mélysége 0; amit egy d mélységű host alapján talál, az d+1).
 - Portscan: CDN- és nagy felhőszolgáltatói IP-n NEM fut (megosztott edge-infrastruktúra, más ügyfeleké is).
-  Tárhelyszolgáltatók (OVH, Hetzner, DigitalOcean, …) szkennelhetők (Krisz döntése, 2026-11-29).
+  Tárhelyszolgáltatók (OVH, Hetzner, DigitalOcean, …) szkennelhetők (döntés, 2026-11-29).
   Felismerés az IP ASN-je (Team Cymru enrich) és szervezetneve alapján. A lista karbantartandó.
 - Privát / nem nyilvános cím: a meglévő `engine.scannable()` dönt (alapból tiltva).
 """

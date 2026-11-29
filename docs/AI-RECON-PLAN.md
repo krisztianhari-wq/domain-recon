@@ -4,7 +4,7 @@
 dönti el, mit vizsgáljon tovább, amíg talál újat vagy el nem fogy a keret. A meglévő recon („klasszikus”)
 változatlan marad; az AI Recon külön menüpont, ugyanarra a motorra épül.
 
-## 1. Döntések (Krisz, 2026-11-29)
+## 1. Döntések (2026-11-29)
 
 | Kérdés | Döntés |
 |---|---|
@@ -128,7 +128,7 @@ SEO-fázis nincs az eszközök között (nem biztonsági, és sok kérés).
 1. **M1 – motor + eszközréteg (LLM nélkül) – KÉSZ (2026-11-29):** per-host fázisok, `add_hosts`, `tools.py`, `scope.py` CDN/felhő-
    listával, tesztek álkliensekkel. Klasszikus recon változatlan (tesztelve).
 2. **M2 – ügynök CLI-ből – kód kész (2026-11-29), éles mérés hátravan:** `python -m app.cli airecon <seed> --budget 10 --minutes 120`, költségmérő,
-   leállás, elutasítás-kezelés, napló. Kipróbálás saját célpontokon (sadrobot.eu, labor). Itt mérjük ki az
+   leállás, elutasítás-kezelés, napló. Kipróbálás saját célpontokon (saját domain, labor). Itt mérjük ki az
    elutasítási arányt és a valódi költséget.
 3. **M3 – gráf, összefoglaló, diff, anonimizálás – KÉSZ (2026-11-29).** Értesítés: csak a felületen.
 4. **M4 – felület** (AI Recon menüpont, modern-dizájn).
