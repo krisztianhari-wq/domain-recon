@@ -39,11 +39,38 @@ def _read_name(buf: bytes, off: int, depth=0):
     return ".".join(labels), off
 
 
+def _recv_tcp(packet: bytes, resolver: str, fam: int, timeout: float) -> bytes:
+    """DNS over TCP (2 bájtos hosszelőtag) – a csonkolt (TC) UDP-válasz tartaléka nagy RRset-eknél."""
+    s = socket.socket(fam, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect((resolver, 53))
+        s.sendall(struct.pack(">H", len(packet)) + packet)
+        hdr = b""
+        while len(hdr) < 2:
+            c = s.recv(2 - len(hdr))
+            if not c:
+                break
+            hdr += c
+        n = struct.unpack(">H", hdr)[0]
+        buf = b""
+        while len(buf) < n:
+            c = s.recv(n - len(buf))
+            if not c:
+                break
+            buf += c
+        return buf
+    finally:
+        s.close()
+
+
 def _dns_query_sync(name: str, qtype: str, resolver: str, timeout: float):
     qt = QTYPES[qtype]
     tid = random.randint(0, 0xFFFF)
-    header = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
-    packet = header + _encode_qname(name) + struct.pack(">HH", qt, 1)
+    header = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 1)   # ARCOUNT=1: EDNS0 OPT
+    # EDNS0 OPT rekord (gyökérnév, type=41, 4096-os UDP buffer) → a válasz nem csonkul 512-re
+    opt = b"\x00" + struct.pack(">HHIH", 41, 4096, 0, 0)
+    packet = header + _encode_qname(name) + struct.pack(">HH", qt, 1) + opt
     fam = socket.AF_INET6 if ":" in resolver else socket.AF_INET
     s = socket.socket(fam, socket.SOCK_DGRAM)
     s.settimeout(timeout)
@@ -52,6 +79,8 @@ def _dns_query_sync(name: str, qtype: str, resolver: str, timeout: float):
         data, _ = s.recvfrom(4096)
     finally:
         s.close()
+    if len(data) >= 3 and (data[2] & 0x02):                    # TC-bit → TCP-tartalék
+        data = _recv_tcp(packet, resolver, fam, timeout)
     rcode = data[3] & 0x0F
     qd, an = struct.unpack(">HH", data[4:8])
     off = 12

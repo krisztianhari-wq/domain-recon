@@ -47,6 +47,7 @@ Domain-feltérképező: aldomének (CT + passzív források) → DNS → (aktív
 - Biztonság (AUDIT.md): CSV-képletinjekció (`_csv_safe`), SSRF (loopback/link-local/169.254 soha), `RECON_MAX_HOSTS=750`, `RECON_MAX_SOCKETS=512`, domain-hosszkorlát (ReDoS), SQL oszlopnév-fehérlista, `RECON_PROXY_SECRET` (`X-Recon-Proxy`) mélységi védelem, `RECON_ALLOWED_HOSTS`. CSP `style-src 'self' 'unsafe-inline'` (dinamikus sávok).
 
 ## Buktatók
+- **DNS nagy válasz (v0.12.2):** a `netchecks._dns_query_sync` mostantól **EDNS0 OPT** rekordot küld (4096-os UDP buffer) és **TC-bitnél TCP-fallbackre** vált. Enélkül a >512 bájtos apex-TXT (SPF + verification tokenek együtt) csonkult → üres válasz → `spf_ok=False` ÁLNEGATÍV, miközben a DMARC (külön, rövid néven) megvolt. A Yettel-csoport 11 domainjéből 10-et érintett. Teszt: `tests/test_netchecks.py` (hamis socket, nincs hálózat).
 - `/healthz` minden Host- és proxy-titok-ellenőrzés előtt átmegy, különben a konténer belső healthcheckje (Host: localhost) 400 → unhealthy.
 - PQ cert-lekérés: IP-re csatlakozz, de a hostnév legyen az SNI, különben közös IP-s vhostnál üres a cert.
 - A `.claude/`, `*.spec`, `build/`, `dist/`, `data/` gitignore-olt.
