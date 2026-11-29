@@ -119,6 +119,27 @@ def make_router(db) -> APIRouter:
         _run_or_404(run_id)
         return rgraph.build(store, run_id)
 
+    @r.post("/run/{run_id}/report")
+    async def late_report(run_id: str):
+        """Riport utólag egy megszakadt (canceled / error) futáshoz az addig gyűjtött adatokból."""
+        run = _run_or_404(run_id)
+        if run["live"]:
+            raise HTTPException(409, "run is in progress")
+        if not rrun.late_report_possible(run):
+            raise HTTPException(409, "this run already has a report or was not interrupted")
+        if not rrun.key_available():
+            raise HTTPException(503, "no Anthropic API key configured on the server")
+
+        async def go():
+            try:
+                await rrun.late_report(db, run_id)
+            except Exception as e:  # noqa: BLE001
+                store.event(run_id, "stop", {"by": "error", "reason": f"late report failed: {e.__class__.__name__}"})
+
+        tasks[run_id] = asyncio.create_task(go())
+        await asyncio.sleep(0)
+        return {"ok": True}
+
     @r.post("/run/{run_id}/stop")
     async def stop_run(run_id: str, force: bool = False):
         """Első Stop: az ügynök a következő körnél zár és megírja az összefoglalót.

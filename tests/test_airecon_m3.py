@@ -64,7 +64,17 @@ class DiffTest(unittest.TestCase):
         db.upsert_host("s", "h.example.com", {"alive": True, "ports": [{"port": 443}, {"port": 9000, "silent": True}],
                                               "vuln": [{"id": "exposed-git", "severity": "high"}]})
         self.assertEqual(rdiff.snapshot(db, "s")["h.example.com"],
-                         {"alive": True, "ports": [443], "findings": ["vuln:exposed-git"]})
+                         {"alive": True, "scanned": False, "ports": [443], "findings": ["vuln:exposed-git"]})
+
+    def test_diff_only_compares_rescanned_hosts(self):
+        prev = {"a": {"alive": True, "ports": [80, 22], "findings": ["vuln:x"]},          # régi pillanatkép: nincs „scanned”
+                "b": {"alive": True, "scanned": False, "ports": [], "findings": []}}
+        cur = {"a": {"alive": True, "scanned": False, "ports": [], "findings": []},
+               "b": {"alive": True, "scanned": True, "ports": [443], "findings": []}}
+        d = rdiff.diff(prev, cur)
+        self.assertEqual(d["changed"], {})
+        self.assertEqual(d["not_rescanned"], ["a"])
+        self.assertTrue(d["empty"])
 
 
 class AgentM3Test(unittest.TestCase):

@@ -38,6 +38,8 @@
       lg_core: "futás", lg_goal: "cél", lg_tool: "eszközhívás", lg_find: "következtetés",
       feed: "Élő napló", report: "AI riport", report_wait: "A riport a futás végén készül el…",
       report_none: "Ehhez a futáshoz nincs riport.",
+      late_report: "Riport készítése az eddigi adatokból", late_note: "A futás megszakadt, mielőtt megírta volna a riportot. Az addig gyűjtött adatokból egy hívással elkészíthető (kb. 0,3–1 USD).",
+      not_rescanned: "Most nem lett újraszkennelve (nincs mihez hasonlítani)",
       diff: "Változás az előző futáshoz", diff_none: "Nincs változás az előző futáshoz képest.",
       new_hosts: "Új hostok", gone_hosts: "Eltűnt hostok", changed: "Változott",
       links_inv: "Leltár a klasszikus nézetben", links_graph: "Kapcsolati gráf", links_rep: "Részletes riport",
@@ -75,6 +77,8 @@
       lg_core: "run", lg_goal: "goal", lg_tool: "tool call", lg_find: "conclusion",
       feed: "Live feed", report: "AI report", report_wait: "The report is written at the end of the run…",
       report_none: "No report for this run.",
+      late_report: "Write the report from the data collected", late_note: "The run was interrupted before it wrote its report. One call can write it from the data collected so far (about $0.3–1).",
+      not_rescanned: "Not re-scanned this time (nothing to compare)",
       diff: "Changes since the previous run", diff_none: "Nothing changed since the previous run.",
       new_hosts: "New hosts", gone_hosts: "Gone hosts", changed: "Changed",
       links_inv: "Inventory in the classic view", links_graph: "Relationship graph", links_rep: "Detailed report",
@@ -484,13 +488,19 @@
       $("#report_meta").textContent = (run.finished ? when(run.finished) : "") + " · EN";
     } else {
       box.dataset.for = "";
-      box.innerHTML = run.live ? `<div class="wait"><span class="spin"></span>${esc(t.report_wait)}</div>` : `<div class="empty">${esc(t.report_none)}</div>`;
+      const late = !run.live && ["canceled", "error"].includes(run.status);
+      box.innerHTML = run.live ? `<div class="wait"><span class="spin"></span>${esc(t.report_wait)}</div>` : `<div class="empty">${esc(late ? t.late_note : t.report_none)}</div>`;
+      const lb = $("#late-report");
+      lb.classList.toggle("hide", !late);
+      lb.textContent = t.late_report;
     }
+    if (run.summary) $("#late-report").classList.add("hide");
     const d = run.diff, dp = $("#diff-panel");
     dp.classList.toggle("hide", !d);
     if (!d) return;
     $("#diff_meta").textContent = run.prev_run || "";
-    if (d.empty) { $("#diff").innerHTML = `<div class="empty">${esc(t.diff_none)}</div>`; return; }
+    const nr = (d.not_rescanned || []).length ? `<div class="dbox"><h3>${esc(t.not_rescanned)} · ${d.not_rescanned.length}</h3><ul class="muted">${d.not_rescanned.map((x) => `<li>· ${esc(x)}</li>`).join("")}</ul></div>` : "";
+    if (d.empty) { $("#diff").innerHTML = `<div class="empty">${esc(t.diff_none)}</div>${nr}`; return; }
     const li = (arr, c) => arr.map((x) => `<li class="${c}">${c === "plus" ? "+" : "−"} ${esc(x)}</li>`).join("");
     let html = "";
     if (d.new_hosts.length) html += `<div class="dbox"><h3>${esc(t.new_hosts)}</h3><ul>${li(d.new_hosts, "plus")}</ul></div>`;
@@ -503,7 +513,7 @@
       (ch.findings_resolved || []).forEach((f) => rows.push(`<li class="minus">− ${esc(f)}</li>`));
       html += `<div class="dbox"><h3>${esc(h)}</h3><ul>${rows.join("")}</ul></div>`;
     });
-    $("#diff").innerHTML = html;
+    $("#diff").innerHTML = html + nr;
   }
 
   // ---- felderítési folyamat: célok kártyán, alattuk a lépések és leletek időrendben, alagensek behúzva ----
@@ -590,6 +600,14 @@
       const id = Number(b.dataset.n);
       openStep = openStep === id ? null : id;
       if (graphData) renderFlow(graphData, run && run.live);
+    });
+    $("#late-report").addEventListener("click", async () => {
+      const b = $("#late-report");
+      b.disabled = true;
+      try { await api(`/api/ai/run/${currentRun}/report`, { method: "POST" }); b.classList.add("hide"); }
+      catch (e) { b.textContent = e.message; }
+      b.disabled = false;
+      poll();
     });
     $("#stop").addEventListener("click", async () => {
       const b = $("#stop"), force = b.dataset.mode === "graceful";

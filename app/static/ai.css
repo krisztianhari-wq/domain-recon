@@ -294,6 +294,8 @@ body.ai a { color: var(--ai-accent); }
 .dbox h3 { margin: 0 0 6px; font: 600 12px var(--ai-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ai-muted); }
 .dbox ul { margin: 0; padding: 0; list-style: none; font: 500 12.5px var(--ai-mono); }
 .dbox li { overflow-wrap: anywhere; padding: 2px 0; }
+.dbox ul.muted { color: var(--ai-muted); max-height: 220px; overflow-y: auto; }
+#late-report { margin-top: 12px; }
 .plus { color: var(--ai-ok); } .minus { color: var(--ai-bad); }
 .links { display: flex; flex-wrap: wrap; gap: 10px; }
 

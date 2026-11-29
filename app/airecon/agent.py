@@ -451,14 +451,19 @@ class Agent:
         return {"status": status, "reason": reason, "spent_usd": round(self.budget.spent, 4), "critical": crit,
                 "summary": summary}
 
-    async def _summary(self, messages: list, changes: dict | None = None, prev: dict | None = None) -> str:
-        if changes is None:
+    async def _summary(self, messages: list, changes: dict | None = None, prev: dict | None = None,
+                       content: str | None = None) -> str:
+        if content is not None:                 # kész kérés (megszakadt futás utólagos riportja)
+            messages.append({"role": "user", "content": content})
+        elif changes is None:
             extra = "This is the first run for these seeds: say so in Coverage."
         else:
             when = time.strftime("%Y-%m-%d", time.gmtime(prev["started"]))
             extra = ("Add a section 'Changes since the previous run' (" + when + ") from this data; if it is empty, "
-                     "say nothing changed: " + json.dumps(changes, ensure_ascii=False))
-        messages.append({"role": "user", "content": SUMMARY_PROMPT + "\n\n" + self.anon.out(extra)})
+                     "say nothing changed. Hosts in not_rescanned were not port-scanned in this run: list them as "
+                     "not re-checked, not as changes: " + json.dumps(changes, ensure_ascii=False))
+        if content is None:
+            messages.append({"role": "user", "content": SUMMARY_PROMPT + "\n\n" + self.anon.out(extra)})
         resp = await self._call(messages, tool_choice={"type": "none"})
         if resp.stop_reason == "refusal":
             text = "_The summary request was declined by a safety classifier; see the event log._"

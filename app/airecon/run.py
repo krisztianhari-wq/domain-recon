@@ -3,11 +3,14 @@ A CLI (`python -m app.cli airecon …`) és később a webes felület is ezt hí
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import secrets
 import time
 
-from app.airecon.agent import DEFAULT_MODEL, Agent
+from app.airecon import diff as rdiff
+from app.airecon import tools as rtools
+from app.airecon.agent import DEFAULT_MODEL, SUMMARY_PROMPT, Agent
 from app.engine import scannable
 from app.airecon.anon import Anonymizer
 from app.airecon.scope import DEFAULT_MAX_DEPTH, Scope, normalize_target
@@ -94,3 +97,55 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
         store.update_run(run_id, status="canceled", finished=int(time.time()))
         raise
     return run_id, result
+
+
+LATE_STATUSES = ("canceled", "error")
+LATE_EVENTS = ("goal", "goal_closed", "finding", "note", "decision", "stop", "refusal")
+
+
+def late_report_possible(run: dict | None) -> bool:
+    return bool(run) and run["status"] in LATE_STATUSES and not run.get("summary")
+
+
+async def late_report(db, run_id: str, client=None, log=None) -> str:
+    """Riport egy megszakadt futáshoz (pl. szerver-újraindítás) a már összegyűjtött adatokból: a leltár, a
+    leletek és az ügynök jegyzetei egyetlen API-hívásban. Pillanatképet és diffet is ment. Az állapot marad."""
+    store = Store(db)
+    run = store.get_run(run_id)
+    if not late_report_possible(run):
+        raise ValueError("this run already has a report or is not interrupted")
+    opts = run.get("opts") or {}
+    seeds = run["seeds"]
+    ctx = ToolContext(db, run_id, Scope(seeds, opts.get("max_depth", DEFAULT_MAX_DEPTH)), {})
+    if client is None:
+        import anthropic
+        _load_key_file()
+        client = anthropic.AsyncAnthropic()
+    agent = Agent(ctx, store, run_id, client, model=run["model"] or DEFAULT_MODEL, budget_usd=5, minutes=15,
+                  effort=opts.get("effort", "medium"), log=log, anon=Anonymizer(seeds, enabled=bool(opts.get("anon"))))
+    agent.budget.spent = float(run.get("spent_usd") or 0)           # a futás eddigi költése folytatódik
+    agent.budget.tokens.update(run.get("tokens") or {})
+    snap = rdiff.snapshot(db, run_id)
+    prev = store.previous_run(run_id)
+    changes = rdiff.diff(prev["snapshot"], snap) if prev else None
+    store.update_run(run_id, snapshot=snap, diff=changes, prev_run=prev["id"] if prev else None)
+    rows = [rtools._row(h) for h in db.hosts(run_id)]
+    found = [{**rtools._row(h), "details": rtools._findings(h)[:12]} for h in db.hosts(run_id) if rtools._findings(h)]
+    log_lines = [{"kind": e["kind"], **{k: v for k, v in e["payload"].items() if k in ("text", "title", "host", "severity",
+                                                                                       "evidence", "reason", "by")}}
+                 for e in store.events(run_id) if e["kind"] in LATE_EVENTS]
+    data = {"interrupted": run.get("error") or "the run was canceled before it could write its report",
+            "inventory": rows, "hosts_with_findings": found, "agent_log": log_lines[-300:]}
+    extra = ("This run was INTERRUPTED (" + data["interrupted"] + ") before the agent finished, so the conversation is "
+             "not available; write the report from the data below. Say clearly in Coverage that the run was "
+             "interrupted and what was probably not covered (e.g. hosts with scanned=false).")
+    if changes is not None:
+        extra += (" Add a section 'Changes since the previous run' (" + time.strftime("%Y-%m-%d", time.gmtime(prev["started"]))
+                  + "): " + json.dumps(changes, ensure_ascii=False) + " Hosts in not_rescanned were not port-scanned "
+                  "in this run: list them as not re-checked, not as changes.")
+    body = json.dumps(data, ensure_ascii=False, default=str)[:350000]
+    text = await agent._summary([], content=SUMMARY_PROMPT + "\n\n" + agent.anon.out(extra + "\n\nDATA:\n" + body))
+    crit = sum(1 for h in db.hosts(run_id) for f in rtools._findings(h) if f.get("severity") == "critical") + \
+        sum(1 for e in store.events(run_id) if e["kind"] == "finding" and e["payload"].get("severity") == "critical")
+    store.update_run(run_id, summary=text, critical=crit)
+    return text
