@@ -453,7 +453,7 @@
     }
     const feed = $("#feed");
     setCursor(false);
-    if (p.agent && p.agent !== "main" && e.kind !== "delegate") x = `<span class="who">${esc(p.agent)}</span>` + x;
+    if (p.agent && p.agent !== "main" && e.kind !== "delegate") x = `<span class="agw">${esc(p.agent)}</span>` + x;
     feed.insertAdjacentHTML("beforeend", `<div class="fl${e.kind === "decision" ? " is-dec" : ""}"><span class="ts">${ts}</span><span class="k ${cls}">${esc(k)}</span><span class="x">${x}</span></div>`);
     if (run && run.live) setCursor(true);
     feed.scrollTop = feed.scrollHeight;
@@ -552,7 +552,7 @@
       const open = steps.concat(finds).find((c) => c.id === openStep);
       const isLive = live && n.status !== "closed";
       const worst = ["critical", "high", "medium", "low", "info"].find((sv) => finds.some((f) => f.severity === sv));
-      return `<div class="fg${n.status === "closed" ? " closed" : ""}${isLive ? " live" : ""}${n.agent && n.agent !== "main" ? " sub" : ""}${worst ? " w-" + worst : ""}">
+      return `<div class="fg${n.status === "closed" ? " closed" : ""}${isLive ? " is-live" : ""}${n.agent && n.agent !== "main" ? " sub" : ""}${worst ? " w-" + worst : ""}">
         <div class="fg-h"><span class="fg-t">${esc(n.label)}</span><span class="fg-m">${steps.length ? `<em>${steps.length} ${esc(t.lg_tool)}</em>` : ""}${finds.length ? `<em class="fm">${finds.length} ${esc(t.lg_find)}</em>` : ""}</span></div>
         ${n.result ? `<p class="fg-r">${esc(n.result)}</p>` : ""}
         ${steps.length ? `<div class="steps">${steps.map(chip).join("")}</div>` : ""}

@@ -195,7 +195,7 @@ body.ai a { color: var(--ai-accent); }
   background: var(--ai-panel-solid); border: 2px solid var(--ai-accent); box-shadow: 0 0 10px var(--ai-accent); }
 .flow > .fg.closed::before { content: "✓"; display: grid; place-items: center; font: 700 8px var(--ai-mono); color: var(--ai-bg);
   background: var(--ai-ok); border-color: var(--ai-ok); box-shadow: 0 0 10px var(--ai-ok); }
-.flow > .fg.live::before { animation: ping 1.6s infinite; }
+.flow > .fg.is-live::before { animation: ping 1.6s infinite; }
 .fg.w-critical { border-color: color-mix(in srgb, var(--ai-crit) 55%, transparent); box-shadow: 0 0 24px -12px var(--ai-crit); }
 .fg.w-high { border-color: color-mix(in srgb, var(--ai-high) 45%, transparent); }
 .fg .fg-h { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; min-width: 0; }
@@ -265,7 +265,7 @@ body.ai a { color: var(--ai-accent); }
 .fseg { display: inline-flex; border: 1px solid var(--ai-line-strong); border-radius: 8px; overflow: hidden; }
 .fseg button { padding: 3px 10px; border: 0; background: transparent; color: var(--ai-muted); font: 600 11px var(--ai-mono); letter-spacing: .06em; cursor: pointer; }
 .fseg button[aria-pressed="true"] { background: var(--ai-accent-soft); color: var(--ai-accent); }
-.fl .who { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 5px; font-size: 11px; color: var(--ai-ok); border: 1px solid color-mix(in srgb, var(--ai-ok) 45%, transparent); }
+.fl .agw { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 5px; font-size: 11px; color: var(--ai-ok); border: 1px solid color-mix(in srgb, var(--ai-ok) 45%, transparent); }
 .k-find { color: var(--ai-high); } .k-find.k-critical { color: var(--ai-crit); } .k-stop { color: var(--ai-warn); } .k-ref { color: var(--ai-bad); }
 .cursor { display: inline-block; width: 8px; height: 14px; background: var(--ai-accent); vertical-align: -2px; animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
@@ -331,5 +331,5 @@ body.ai a { color: var(--ai-accent); }
   .launch-btn { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .sp-ring.active, .sp-h.fresh, .st.latest::after, .fdr.critical, .flow > .fg.live::before, .fg, .launch-btn .pulse, .state.running::before, .cursor, .live i, .fl, .wait .spin { animation: none !important; }
+  .sp-ring.active, .sp-h.fresh, .st.latest::after, .fdr.critical, .flow > .fg.is-live::before, .fg, .launch-btn .pulse, .state.running::before, .cursor, .live i, .fl, .wait .spin { animation: none !important; }
 }
