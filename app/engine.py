@@ -29,7 +29,10 @@ import httpx
 from . import enrich
 from . import fingerprint as fp
 from . import netchecks as nc
+from . import cveintel
 from . import cvescan
+from . import favicon
+from . import lookalike
 from . import probe_services
 from . import pqscan
 from . import seocheck
@@ -84,7 +87,10 @@ def scannable(ip: str, allow_private: bool) -> bool:
 
 
 # Az aktív fázis által írt host-mezők (a többi fázis eredményét nem írja felül).
-_ACTIVE_FIELDS = ("ports", "scanned", "tech", "exposed_flags", "vuln", "pq", "takeover", "tls_sans")
+_ACTIVE_FIELDS = ("ports", "scanned", "tech", "exposed_flags", "vuln", "pq", "takeover", "tls_sans", "favicon")
+# Shodan InternetDB (kulcs nélküli, nem kereskedelmi célra ingyenes passzív adat): IP-nként egy kérés, ~2/s.
+INTERNETDB = os.getenv("RECON_INTERNETDB", "1") == "1"
+INTERNETDB_MAX = int(os.getenv("RECON_INTERNETDB_MAX", "200"))
 # A kitett eszközök / CVE fázisban egyszerre vizsgált hostok minimuma (kíméletes módban is): ezek könnyű GET-ek,
 # a hostonkénti detektor-párhuzamosságot a probe_services korlátozza.
 LIGHT_HOSTS = int(os.getenv("RECON_LIGHT_HOSTS", "6"))
@@ -430,12 +436,33 @@ class Engine:
             self.db.set_progress(self.id, "enrich", done, total)
 
         await asyncio.gather(*(one(ip) for ip in uniq))
+        if INTERNETDB and uniq:
+            await self._internetdb(uniq[:INTERNETDB_MAX], cache)
         # visszaírás a hostokra
         for h, info in resolved.items():
             info["ips_info"] = [cache.get(ip, {"ip": ip}) for ip in info["ips"]]
             rec = {**info, "alive": bool(info["ips"]),
                    "wildcard": info.get("wildcard", False), "ports": [], "scanned": False}
             self.db.upsert_host(self.id, h, rec)
+
+    async def _internetdb(self, ips: list[str], cache: dict[str, dict]) -> None:
+        """Shodan InternetDB IP-nként (portok, CPE-k, ismert CVE-k, címkék) – a célpontot nem érinti.
+        Csak a nem üres választ tároljuk (`idb`); 404 = a Shodan nem lát semmit."""
+        sem = asyncio.Semaphore(2)
+        async with httpx.AsyncClient(headers={"User-Agent": "domain-recon"}, timeout=10) as client:
+            async def one(ip: str):
+                async with sem:
+                    self._check()
+                    try:
+                        r = await client.get(f"https://internetdb.shodan.io/{ip}")
+                        if r.status_code == 200:
+                            d = r.json()
+                            cache.setdefault(ip, {"ip": ip})["idb"] = {
+                                k: d.get(k) or [] for k in ("ports", "cpes", "vulns", "tags", "hostnames")}
+                    except Exception:  # noqa: BLE001 – passzív kiegészítés, hiba esetén kimarad
+                        pass
+                    await asyncio.sleep(0.5)
+            await asyncio.gather(*(one(ip) for ip in ips))
 
     def _mark_takeover(self, resolved: dict[str, dict], wildcard: set):
         for h, info in resolved.items():
@@ -484,6 +511,10 @@ class Engine:
                                     client, host, ips[0], [p["port"] for p in ports_out], timeout=self.ftimeout)
                             except Exception:  # noqa: BLE001
                                 d["vuln"] = []
+                            web = vulncheck._web_scheme_for([p["port"] for p in ports_out])
+                            if web:
+                                base = f"{web[0]}://{host}" if web[1] in (80, 443) else f"{web[0]}://{host}:{web[1]}"
+                                d["favicon"] = await favicon.fetch(client, base, self.ftimeout)
                             # app-higiénia (OIDC-metaadat + security-fejlécek/cookie + opc. open-redirect)
                             try:
                                 extra = await oidccheck.app_findings(
@@ -640,6 +671,7 @@ class Engine:
             total = len(targets)
             self.db.set_cve_progress(self.id, "cve", 0, total)
             sem = asyncio.Semaphore(max(self.hc, LIGHT_HOSTS))
+            found: dict[str, list] = {}
             done = 0
             async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=False, verify=False) as client:
 
@@ -650,16 +682,52 @@ class Engine:
                         findings = await self._cve_host(client, host, d)
                     d["cve"] = findings
                     self.db.update_host_fields(self.id, host, {"cve": findings})
+                    found[host] = findings
                     done += 1
                     self.db.set_cve_progress(self.id, "cve", done, total)
 
                 await asyncio.gather(*(one(h, d) for h, d in targets))
+            await self._intel("cve", found)
             self.db.set_cve_progress(self.id, "done", 1, 1)
             self.db.set_status(self.id, "done", cve_status="done")
         except Cancelled:
             self.db.set_status(self.id, "done", cve_status="canceled")
         except Exception as e:  # noqa: BLE001
             self.db.set_status(self.id, "done", cve_status="error", error=f"{e.__class__.__name__}: {e}"[:300])
+        finally:
+            _ENGINES.pop(self.id, None)
+
+    async def _intel(self, field: str, found: dict[str, list]) -> None:
+        """KEV + EPSS a fázis CVE-s találataira (csak a CVE-azonosító megy ki); hiba esetén kimarad."""
+        flat = [f for fs in found.values() for f in fs]
+        if not flat:
+            return
+        try:
+            await cveintel.enrich(flat)
+        except Exception:  # noqa: BLE001
+            return
+        for host, fs in found.items():
+            if fs:
+                self.db.update_host_fields(self.id, host, {field: fs})
+
+    async def run_lookalike(self, base: str | None = None):
+        """Megtévesztő domainek (csak DNS) a scan domainjére → scans.lookalike."""
+        base = (base or self.domain).lower()
+        parts = base.split(".")
+        if len(parts) > 2 and len(parts[-1]) == 2 and parts[-2] in ("co", "com", "org", "net", "gov", "ac"):
+            base = ".".join(parts[-3:])                     # pl. example.co.uk
+        elif len(parts) > 2:
+            base = ".".join(parts[-2:])
+        self.db.set_lookalike(self.id, None, "running", 0, 0)
+        _ENGINES[self.id] = self
+        try:
+            res = await lookalike.scan(base, progress=lambda d, t: self.db.set_lookalike(self.id, None, "running", d, t))
+            res["finished"] = int(time.time())
+            self.db.set_lookalike(self.id, res, "done", res["tried"], res["tried"])
+            return res
+        except Exception as e:  # noqa: BLE001
+            self.db.set_lookalike(self.id, {"domain": base, "error": f"{e.__class__.__name__}: {e}"[:200]}, "error")
+            return None
         finally:
             _ENGINES.pop(self.id, None)
 
@@ -699,6 +767,7 @@ class Engine:
             total = len(targets)
             self.db.set_svc_progress(self.id, "svc", 0, total)
             sem = asyncio.Semaphore(max(self.hc, LIGHT_HOSTS))
+            found: dict[str, list] = {}
             done = 0
             async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=False, verify=False) as client:
 
@@ -709,10 +778,12 @@ class Engine:
                         findings = await self._svc_host(client, host, d)
                     d["svc"] = findings
                     self.db.update_host_fields(self.id, host, {"svc": findings})
+                    found[host] = findings
                     done += 1
                     self.db.set_svc_progress(self.id, "svc", done, total)
 
                 await asyncio.gather(*(one(h, d) for h, d in targets))
+            await self._intel("svc", found)
             self.db.set_svc_progress(self.id, "done", 1, 1)
             self.db.set_status(self.id, "done", svc_status="done")
         except Cancelled:
@@ -830,6 +901,13 @@ def start_subdomains(db, scan_id: str) -> Engine:
     s = db.get_scan(scan_id)
     eng = Engine(db, scan_id, s["domain"], s.get("opts") or {})
     asyncio.create_task(eng.run_subdomains())
+    return eng
+
+
+def start_lookalike(db, scan_id: str) -> Engine:
+    s = db.get_scan(scan_id)
+    eng = Engine(db, scan_id, s["domain"], s.get("opts") or {})
+    asyncio.create_task(eng.run_lookalike())
     return eng
 
 

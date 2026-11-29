@@ -121,6 +121,23 @@ _SEO_T = {
 }
 
 
+
+def _cvetxt(v: dict) -> str:
+    """„ (CVE-…) · KEV · EPSS 97%” – a CVE-azonosító, és ha van, a CISA KEV és a FIRST EPSS jelzés."""
+    if not v.get("cve") or v["cve"] == "—":
+        return ""
+    out = f" ({v['cve']})"
+    if v.get("kev"):
+        out += " · KEV"
+    if v.get("epss") is not None:
+        out += f" · EPSS {round(float(v['epss']) * 100)}%"
+    return out
+
+
+def _lk_rows(scan: dict) -> list[dict]:
+    lk = scan.get("lookalike") or {}
+    return lk.get("registered") or []
+
 def _seo_view(seo: dict | None, lang: str = "hu") -> dict | None:
     """Nyelvfüggetlen nézet a riportokhoz: webhelyenként pontszám, kategóriák, találatok (HU/EN)."""
     if not seo or not (seo.get("sites") or seo.get("quick")):
@@ -266,7 +283,7 @@ def _host_md(h: dict) -> str:
         lines.append("")
         lines.append(f"**{title}:**")
         for v in items:
-            cve = f" ({v['cve']})" if v.get("cve") and v["cve"] != "—" else ""
+            cve = _cvetxt(v)
             ev = f" — {v['evidence']}" if v.get("evidence") else ""
             lines.append(f"- [{v.get('severity','?')}] {v.get('title','')}{cve}{ev}")
     cves = h.get("cve") or []
@@ -277,7 +294,7 @@ def _host_md(h: dict) -> str:
         lines.append("")
         lines.append("**Kitett eszközök (AI / low-code / monitoring):**")
         for v in h["svc"]:
-            cve = f" ({v['cve']})" if v.get("cve") and v["cve"] != "—" else ""
+            cve = _cvetxt(v)
             ev = f" — {v['evidence']}" if v.get("evidence") else ""
             ver = f" {v['version']}" if v.get("version") else ""
             lines.append(f"- [{v.get('severity','?')}] {v.get('product','')}{ver} — {v.get('title','')}{cve}{ev}")
@@ -348,6 +365,13 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
     L.append(f"- **CAA:** " + (", ".join(p["caa"]) if p.get("caa") else "✗ nincs"))
     L.append(f"- **MX:** " + (", ".join(p["mx"]) if p.get("mx") else "✗ nincs"))
     L.append(f"- **NS:** " + (", ".join(p["ns"]) if p.get("ns") else "—"))
+    L.append(f"- **MTA-STS:** {ok(p.get('mta_sts'))} · **TLS-RPT:** {ok(p.get('tls_rpt'))} · **BIMI:** {ok(p.get('bimi'))} · **DNSSEC:** {ok(p.get('dnssec'))}")
+    lk = _lk_rows(scan)
+    if lk:
+        L.append("")
+        L.append(f"## Megtévesztő domainek (regisztrált, {len(lk)} db; csak DNS)")
+        for x in lk[:60]:
+            L.append(f"- `{x['domain']}` ({x['kind']})" + (" · MX" if x.get("mx") else "") + (f" · {', '.join(x['a'])}" if x.get("a") else ""))
     if wc:
         L.append(f"- **Wildcard DNS:** ⚠ aktív — {', '.join(wc)}")
     L.append("")
@@ -622,7 +646,7 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
         if not items:
             return
         li = "".join(f'<li class="sev-{E(str(v.get("severity","")))}"><b>{E(str(v.get("severity","")))}:</b> '
-                     f'{E(_fl(v, lang, "title"))}{(" (" + E(v["cve"]) + ")") if v.get("cve") and v["cve"] != "—" else ""}'
+                     f'{E(_fl(v, lang, "title"))}{E(_cvetxt(v))}'
                      f'{(" — " + E(_fl(v, lang, "evidence"))) if _fl(v, lang, "evidence") else ""}</li>' for v in items)
         out.append(f'<p><b>{title}:</b></p><ul class="find">{li}</ul>')
 
@@ -652,7 +676,7 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
     if h.get("svc"):
         li = "".join(f'<li class="sev-{E(str(v.get("severity","")))}"><b>{E(str(v.get("severity","")))}:</b> '
                      f'{E(str(v.get("product","")))}{(" " + E(str(v["version"]))) if v.get("version") else ""} — '
-                     f'{E(_fl(v, lang, "title"))}{(" (" + E(v["cve"]) + ")") if v.get("cve") and v["cve"] != "—" else ""}'
+                     f'{E(_fl(v, lang, "title"))}{E(_cvetxt(v))}'
                      f'{(" — " + E(_fl(v, lang, "evidence"))) if _fl(v, lang, "evidence") else ""}</li>' for v in h["svc"])
         out.append(f'<p><b>{t["svc_tools"]}:</b></p><ul class="find">{li}</ul>')
     if h.get("exposed_flags"):
@@ -725,7 +749,14 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
                    f'<li>DKIM: {E(", ".join(p.get("dkim") or [])) or t["none"]}</li>'
                    f'<li>CAA: {E(", ".join(p.get("caa") or [])) or t["none"]}</li>'
                    f'<li>MX: {E(", ".join(p.get("mx") or [])) or t["none"]}</li>'
-                   f'<li>NS: {E(", ".join(p.get("ns") or [])) or "—"}</li></ul>')
+                   f'<li>NS: {E(", ".join(p.get("ns") or [])) or "—"}</li>'
+                   f'<li>MTA-STS: {ok(p.get("mta_sts"))}</li><li>TLS-RPT: {ok(p.get("tls_rpt"))}</li>'
+                   f'<li>BIMI: {ok(p.get("bimi"))}</li><li>DNSSEC: {ok(p.get("dnssec"))}</li></ul>')
+        lk = _lk_rows(scan)
+        if lk:
+            posture += (f'<h2>{"Lookalike domains" if lang == "en" else "Megtévesztő domainek"} ({len(lk)})</h2><ul class="post">'
+                        + "".join(f'<li><code>{E(x["domain"])}</code> · {E(x["kind"])}{" · MX" if x.get("mx") else ""}</li>' for x in lk[:60])
+                        + "</ul>")
         if wc:
             posture += f'<p class="warn">{t["wildcard"]}: {E(", ".join(wc))}</p>'
 
@@ -845,7 +876,11 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
                          ("DKIM", ", ".join(p.get("dkim") or []) or t["none"]),
                          ("CAA", ", ".join(p.get("caa") or []) or t["none"]),
                          ("MX", ", ".join(p.get("mx") or []) or t["none"]),
-                         ("NS", ", ".join(p.get("ns") or []) or "—")):
+                         ("NS", ", ".join(p.get("ns") or []) or "—"),
+                         ("MTA-STS", ok(p.get("mta_sts"))), ("TLS-RPT", ok(p.get("tls_rpt"))),
+                         ("BIMI", ok(p.get("bimi"))), ("DNSSEC", ok(p.get("dnssec"))),
+                         (("Lookalike domains" if lang == "en" else "Megtévesztő domainek"),
+                          ", ".join(x["domain"] for x in _lk_rows(scan)[:40]) or "—")):
             story.append(Paragraph(f'<b>{E(lab)}:</b> {E(val)}', S["n"]))
         if scan.get("wildcard"):
             story.append(Paragraph(f'<b>{t["wildcard"]}:</b> {E(", ".join(scan["wildcard"]))}', S["n"]))
@@ -884,7 +919,7 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
             fl.append(Paragraph(f'<b>{E(label)}:</b>', S["n"]))
             for v in items:
                 col = SEVC.get(v.get("severity"), colors.black).hexval()[2:]
-                cveid = f' ({E(v["cve"])})' if v.get("cve") and v["cve"] != "—" else ""
+                cveid = E(_cvetxt(v))
                 evt = _fl(v, lang, "evidence")
                 ev = f' — {E(evt)}' if evt else ""
                 fl.append(Paragraph(f'&bull; <font color="#{col}"><b>{E(v.get("severity",""))}:</b></font> '
@@ -899,7 +934,7 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
                 fl.append(Paragraph(f'<b>{t["svc_tools"]}:</b>', S["n"]))
                 for v in h["svc"]:
                     col = SEVC.get(v.get("severity"), colors.black).hexval()[2:]
-                    cveid = f' ({E(v["cve"])})' if v.get("cve") and v["cve"] != "—" else ""
+                    cveid = E(_cvetxt(v))
                     evt = _fl(v, lang, "evidence")
                     ev = f' — {E(evt)}' if evt else ""
                     ver = f' {E(str(v["version"]))}' if v.get("version") else ""

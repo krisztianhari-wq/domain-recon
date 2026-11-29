@@ -246,4 +246,6 @@ th[data-tip],td[data-tip]{text-decoration:underline dotted var(--color-text-mute
 .seonote{font-size:12px;margin-top:var(--space-3)}
 .seocats .tag.warn{background:var(--color-warning-soft);color:var(--color-warning-text)}
 .seocats .tag.bad{background:var(--color-danger-soft);color:var(--color-danger-text)}
+.kev{display:inline-block;font:700 10.5px var(--font-mono,monospace);padding:0 6px;border-radius:999px;background:var(--color-danger-soft);color:var(--color-danger-text)}
+.epss{display:inline-block;font:600 10.5px var(--font-mono,monospace);padding:0 6px;border-radius:999px;background:var(--color-warning-soft);color:var(--color-warning-text)}
 .ai-link{height:32px;padding:0 12px;font-weight:600;color:var(--color-primary)}

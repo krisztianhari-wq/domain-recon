@@ -75,6 +75,11 @@ TOOLS = [
                     "domain only uses a wildcard certificate. Wildcard DNS answers are filtered out; found hosts "
                     "are added to the inventory. DNS queries only.",
      "input_schema": _schema({"domains": {"type": "array", "items": {"type": "string"}}, "from_host": _FROM})},
+    {"name": "lookalike_domains", "strict": True,
+     "description": "Find registered lookalike / typosquat domains of a domain (omission, swap, homoglyph, TLD swap, ...) "
+                    "with DNS only. These domains belong to third parties: report them as brand / phishing risk, never "
+                    "scan or add them to the inventory.",
+     "input_schema": _schema({"domain": {"type": "string"}})},
     {"name": "org_ip_lookup", "strict": True,
      "description": "Look up registered and BGP-announced IP ranges for a company name, ASN (AS1234) or domain "
                     "(RIPE, ARIN, RIPEstat, PeeringDB). Read-only: nothing is added to the inventory.",
@@ -108,7 +113,9 @@ def _findings(d: dict) -> list[dict]:
     for kind in ("vuln", "cve", "svc"):
         for f in d.get(kind) or []:
             out.append({"kind": kind, "id": f.get("id"), "severity": f.get("severity"),
-                        "title": f.get("title_en") or f.get("title"), "cve": f.get("cve")})
+                        "title": f.get("title_en") or f.get("title"), "cve": f.get("cve"),
+                        **({"kev": True} if f.get("kev") else {}),
+                        **({"epss": f["epss"]} if f.get("epss") is not None else {})})
     return out
 
 
@@ -228,6 +235,17 @@ async def _dns_probe(ctx, a):
     return {"results": out, "depth": depth}
 
 
+async def _lookalike(ctx, a):
+    n = normalize_target(a["domain"])
+    if not n or n[0] != "host":
+        return {"error": "invalid domain"}
+    res = await ctx.engine().run_lookalike(n[1])
+    if not res:
+        return {"error": "lookalike scan failed"}
+    return {"domain": res["domain"], "tried": res["tried"], "registered_total": len(res["registered"]),
+            "registered": res["registered"][:40]}
+
+
 async def _org_ip(ctx, a):
     r = await orgip.discover(a["query"])
     pref = r.get("prefixes") or []
@@ -302,7 +320,7 @@ async def _svc(ctx, a):
 
 
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
-             "dns_probe": _dns_probe, "org_ip_lookup": _org_ip, "add_targets": _add_targets, "port_scan": _port_scan,
+             "dns_probe": _dns_probe, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip, "add_targets": _add_targets, "port_scan": _port_scan,
              "cve_check": _cve, "exposed_tools": _svc}
 
 

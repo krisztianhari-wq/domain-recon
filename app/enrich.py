@@ -59,8 +59,10 @@ async def domain_posture(domain: str) -> dict:
     async def q(name, qt):
         _, recs = await nc.dns_query(name, qt)
         return recs
-    mx, ns, txt, caa, dmarc = await asyncio.gather(
-        q(domain, "MX"), q(domain, "NS"), q(domain, "TXT"), q(domain, "CAA"), q(f"_dmarc.{domain}", "TXT"))
+    mx, ns, txt, caa, dmarc, sts, tlsrpt, bimi, ds = await asyncio.gather(
+        q(domain, "MX"), q(domain, "NS"), q(domain, "TXT"), q(domain, "CAA"), q(f"_dmarc.{domain}", "TXT"),
+        q(f"_mta-sts.{domain}", "TXT"), q(f"_smtp._tls.{domain}", "TXT"), q(f"default._bimi.{domain}", "TXT"),
+        q(domain, "DS"))
     if mx:
         out["mx"] = mx
     if ns:
@@ -79,6 +81,11 @@ async def domain_posture(domain: str) -> dict:
             found.append(sel)
     await asyncio.gather(*(dk(s) for s in DKIM_SELECTORS))
     out["dkim"] = sorted(found)
+    # levéltovábbítás védelme és DNSSEC (csak DNS; a MTA-STS policy-fájlt nem kérjük le)
+    out["mta_sts"] = next((t for t in sts if t.lower().startswith("v=stsv1")), None)
+    out["tls_rpt"] = next((t for t in tlsrpt if t.lower().startswith("v=tlsrptv1")), None)
+    out["bimi"] = next((t for t in bimi if t.lower().startswith("v=bimi1")), None)
+    out["dnssec"] = bool(ds)
     # egyszerű értékelés a UI-hoz
     out["spf_ok"] = bool(out["spf"])
     out["dmarc_ok"] = bool(out["dmarc"])

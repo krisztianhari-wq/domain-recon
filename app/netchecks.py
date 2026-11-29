@@ -12,7 +12,7 @@ import time
 import httpx
 
 RESOLVERS = [r.strip() for r in os.getenv("DNS_RESOLVERS", "1.1.1.1,8.8.8.8").split(",") if r.strip()]
-QTYPES = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "PTR": 12, "MX": 15, "TXT": 16, "AAAA": 28, "CAA": 257}
+QTYPES = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "PTR": 12, "MX": 15, "TXT": 16, "AAAA": 28, "DS": 43, "CAA": 257}
 
 
 # ---------------- DNS-kliens (UDP) ----------------
@@ -107,6 +107,9 @@ def _dns_query_sync(name: str, qtype: str, resolver: str, timeout: float):
                 out.append(f"{tag} {val}")
             except Exception:  # noqa: BLE001
                 pass
+        elif typ == 43 and rdl >= 4:                      # DS: key tag, algoritmus, digest-típus
+            kt, alg, dt = struct.unpack(">HBB", rd[:4])
+            out.append(f"{kt} {alg} {dt}")
         elif typ == 15:
             pref = struct.unpack(">H", rd[:2])[0]
             out.append(f"{pref} {_read_name(data, off + 2)[0]}")

@@ -508,6 +508,18 @@ async def api_scan_subdomains(scan_id: str):
     return {"id": scan_id, "subdomains": "running"}
 
 
+@app.post("/api/scan/{scan_id}/lookalike")
+async def api_scan_lookalike(scan_id: str):
+    """Megtévesztő domainek (csak DNS) a scan domainjére."""
+    s = db.get_scan(scan_id)
+    if not s:
+        raise HTTPException(404, "Nincs ilyen vizsgálat.")
+    if s.get("lk_status") in ("queued", "running"):
+        raise HTTPException(409, "Már fut.")
+    engine.start_lookalike(db, scan_id)
+    return {"ok": True}
+
+
 @app.get("/api/scans")
 async def api_scans():
     return {"scans": db.recent_scans(40)}

@@ -289,7 +289,7 @@ async function tick() {
   try { s = await (await fetch(`/api/scan/${current}`, {cache: "no-store"})).json(); }
   catch (e) { return; }
   scan = s; hosts = s.hosts || [];
-  renderProgress(s); renderActive(s); renderCve(s); renderSvc(s); renderSeo(s); renderSubdomains(s); renderScanpick(s); renderStats(); renderPosture(s); renderHosts();
+  renderProgress(s); renderActive(s); renderCve(s); renderSvc(s); renderLookalike(s); renderSeo(s); renderSubdomains(s); renderScanpick(s); renderStats(); renderPosture(s); renderHosts();
   $("#md").href = `/report?id=${current}&lang=${LANG}`;   // nyomtatható PDF-jelentés (a UI nyelvén)
   $("#md").target = "_blank";
   $("#xlsx").href = `/api/export/${current}.xlsx`;
@@ -301,7 +301,7 @@ async function tick() {
   const cveIdle = !["queued", "running"].includes(s.cve_status);
   const svcIdle = !["queued", "running"].includes(s.svc_status);
   const subIdle = !["queued", "running"].includes(s.sub_status);
-  const seoIdle = !["queued", "running"].includes(s.seo_status);
+  const seoIdle = !["queued", "running"].includes(s.seo_status) && !["queued", "running"].includes(s.lk_status);
   if (passiveDone && activeIdle && cveIdle && svcIdle && subIdle && seoIdle) { stopPoll(); $("#go").disabled = false; $("#activego").disabled = false; $("#cvego").disabled = false; $("#svcgo").disabled = false; $("#seogo").disabled = false; $("#subgo").disabled = false; loadHistory(); }
 }
 
@@ -319,6 +319,32 @@ function renderCve(s) {
     $("#cstage").textContent = t("cve_scanning");
     $("#cprogtxt").textContent = `${s.cve_done || 0} / ${s.cve_total || 0}`;
   }
+}
+
+async function startLookalike() {   // megtévesztő domainek (csak DNS)
+  if (!current) return;
+  $("#lkgo").disabled = true;
+  try {
+    const r = await fetch(`/api/scan/${current}/lookalike`, {method: "POST"});
+    if (!r.ok) { const e = await r.json().catch(() => ({})); alert(e.detail || t("err_start")); $("#lkgo").disabled = false; return; }
+    startPoll();
+  } catch (e) { alert(t("err_start")); $("#lkgo").disabled = false; }
+}
+
+function renderLookalike(s) {
+  const passiveDone = ["done", "error", "canceled"].includes(s.status);
+  $("#lkcard").classList.toggle("hide", !passiveDone || s.status === "error" || (s.opts || {}).target_kind === "ip");
+  const running = ["queued", "running"].includes(s.lk_status);
+  $("#lkgo").disabled = running;
+  $("#lkgo").textContent = running ? t("lk_running") + (s.lk_total ? ` ${s.lk_done}/${s.lk_total}` : "") : t("lk_go");
+  const lk = s.lookalike;
+  const box = $("#lkres");
+  if (!lk || running) { box.innerHTML = ""; return; }
+  if (lk.error) { box.innerHTML = `<p class="note warn">${esc(lk.error)}</p>`; return; }
+  const rows = lk.registered || [];
+  box.innerHTML = `<p class="sub">${esc(t("lk_sum", rows.length, lk.tried, lk.domain))}</p>` + (rows.length ? `<div class="tablewrap"><table>
+    <tr><th>Domain</th><th>${esc(t("lk_kind"))}</th><th>A</th><th>MX</th></tr>` + rows.map(x => `<tr><td class="m">${esc(x.domain)}</td><td class="m">${esc(x.kind)}</td>
+    <td class="m">${esc((x.a || []).join(", ") || "—")}</td><td class="m">${x.mx && x.mx.length ? `<span class="bdg warn">MX</span>` : "—"}</td></tr>`).join("") + "</table></div>" : "");
 }
 
 function renderSvc(s) {
@@ -469,6 +495,15 @@ function postCell(key, present, value) {
   return `<div class="postcell ${cls}" data-tip="${esc(explainRec(key))}"><b>${t("p_" + key)}</b><span>${value || state}</span></div>`;
 }
 
+// CVE-azonosító + CISA KEV + FIRST EPSS jelzés (a CVE-fázis után)
+function cvex(v) {
+  if (!v.cve || v.cve === "—") return "";
+  let s = " (" + esc(v.cve) + ")";
+  if (v.kev) s += ` <span class="kev" title="${esc(t("kev_tip"))}">KEV</span>`;
+  if (v.epss != null) s += ` <span class="epss" title="${esc(t("epss_tip"))}">EPSS ${Math.round(v.epss * 100)}%</span>`;
+  return s;
+}
+
 function renderPosture(s) {
   const p = s.posture;
   if (!p) { $("#posture").classList.add("hide"); return; }
@@ -479,6 +514,8 @@ function renderPosture(s) {
     postCell("caa", (p.caa || []).length > 0),
     postCell("mx", (p.mx || []).length > 0, (p.mx || []).length ? (p.mx.length + "×") : ""),
     postCell("ns", (p.ns || []).length > 0, (p.ns || []).length ? (p.ns.length + "×") : ""),
+    postCell("mta_sts", !!p.mta_sts), postCell("tls_rpt", !!p.tls_rpt), postCell("bimi", !!p.bimi),
+    postCell("dnssec", !!p.dnssec),
   ].join("");
   $("#postgrid").innerHTML = cells;
   const wc = s.wildcard || [];
@@ -540,9 +577,9 @@ function worstVuln(h) {
 function badges(h) {
   let b = "";
   if (hasTakeover(h)) { const st = h.takeover.confirmed ? t("confirmed") : t("suspected"); b += `<span class="bdg bad" data-tip="${esc(explainRec("takeover"))}">takeover: ${esc(h.takeover.service)} (${st})</span>`; }
-  (h.cve || []).forEach(v => { const c = v.cve && v.cve !== "—" ? " (" + esc(v.cve) + ")" : ""; b += `<span class="bdg ${SEVCLS[v.severity] || "bad"}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}${c}</span>`; });
+  (h.cve || []).forEach(v => { const c = cvex(v); b += `<span class="bdg ${SEVCLS[v.severity] || "bad"}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}${c}</span>`; });
   (h.vuln || []).forEach(v => { b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}</span>`; });
-  (h.svc || []).forEach(v => { const c = v.cve && v.cve !== "—" ? " (" + esc(v.cve) + ")" : ""; const vs = v.version ? " " + esc(v.version) : ""; b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.product)}${vs}${c}</span>`; });
+  (h.svc || []).forEach(v => { const c = cvex(v); const vs = v.version ? " " + esc(v.version) : ""; b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.product)}${vs}${c}</span>`; });
   if (h.wildcard) b += `<span class="bdg" data-tip="${esc(explainRec("wildcard"))}">${t("wild")}</span>`;
   (h.exposed_flags || []).forEach(f => { b += `<span class="bdg warn" data-tip="${esc(explainRec("exposed"))}">${esc(f)}</span>`; });
   return b;
@@ -596,7 +633,7 @@ function cveBlock(h) {
     const items = h.cve.filter(v => (v.method || "version") === m);
     if (!items.length) return "";
     return `<div class="kv"><b>${label}:</b> ` + items.map(v => {
-      const c = v.cve && v.cve !== "—" ? " (" + esc(v.cve) + ")" : "";
+      const c = cvex(v);
       return `<span class="bdg ${SEVCLS[v.severity] || "bad"}" data-tip="${esc(fl(v, "evidence"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}${c}</span>`;
     }).join(" ") + "</div>";
   };
@@ -606,7 +643,7 @@ function cveBlock(h) {
 function svcBlock(h) {
   if (!(h.svc && h.svc.length)) return "";
   return `<div class="kv"><b>${t("d_svc")}:</b> ` + h.svc.map(v => {
-    const c = v.cve && v.cve !== "—" ? " (" + esc(v.cve) + ")" : "";
+    const c = cvex(v);
     const vs = v.version ? " " + esc(v.version) : "";
     return `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.product)}${vs} — ${esc(fl(v, "title"))}${c}</span>`;
   }).join(" ") + "</div>";
@@ -614,14 +651,17 @@ function svcBlock(h) {
 
 function renderDetail(h) {
   const ipsTable = (h.ips_info && h.ips_info.length) ? `<div class="tablewrap"><table>
-    <tr><th>IP</th><th data-tip="${esc(explainRec("ptr"))}">PTR</th><th data-tip="${esc(explainRec("asn"))}">ASN</th><th>Org</th><th>CC</th></tr>` +
+    <tr><th>IP</th><th data-tip="${esc(explainRec("ptr"))}">PTR</th><th data-tip="${esc(explainRec("asn"))}">ASN</th><th>Org</th><th>CC</th><th data-tip="${esc(explainRec("idb"))}">Shodan</th></tr>` +
     h.ips_info.map(i => `<tr><td class="m">${esc(i.ip)}</td><td class="m">${esc(i.ptr || "—")}</td>
-      <td class="m">${i.asn ? "AS" + esc(i.asn) : "—"}</td><td class="m">${esc(i.org || "—")}</td><td class="m">${esc(i.cc || "—")}</td></tr>`).join("")
+      <td class="m">${i.asn ? "AS" + esc(i.asn) : "—"}</td><td class="m">${esc(i.org || "—")}</td><td class="m">${esc(i.cc || "—")}</td>
+      <td class="m">${i.idb ? esc((i.idb.ports || []).join(", ") || "—") + ((i.idb.vulns || []).length ? ` · <span class="kev">${i.idb.vulns.length} CVE</span>` : "") : "—"}</td></tr>`).join("")
     + "</table></div>" : (h.ips || []).length ? `<div class="kv"><b>${t("d_ips")}:</b> ${esc(h.ips.join(", "))}</div>` : "";
 
   const tk = hasTakeover(h) ? `<div class="kv" data-tip="${esc(explainRec("takeover"))}"><b>${t("d_takeover")}:</b>
      ${esc(h.takeover.service)} → ${esc(h.takeover.cname)} · ${h.takeover.confirmed ? t("confirmed") : t("suspected")}</div>` : "";
   const tech = (h.tech && h.tech.length) ? `<div class="kv"><b>${t("d_tech")}:</b> ${h.tech.map(x => `<span class="tag">${esc(x)}</span>`).join(" ")}</div>` : "";
+  const fav = (h.favicon && h.favicon.hash != null) ? `<div class="kv" data-tip="${esc(explainRec("favicon"))}"><b>Favicon hash:</b> <code>${esc(h.favicon.hash)}</code>
+     · <a href="https://www.shodan.io/search?query=${encodeURIComponent("http.favicon.hash:" + h.favicon.hash)}" target="_blank" rel="noopener noreferrer">Shodan</a></div>` : "";
   const exp = (h.exposed_flags && h.exposed_flags.length) ? `<div class="kv" data-tip="${esc(explainRec("exposed"))}"><b>${t("d_exposed")}:</b> ${h.exposed_flags.map(x => `<span class="tag san">${esc(x)}</span>`).join(" ")}</div>` : "";
   const vuln = (h.vuln && h.vuln.length) ? `<div class="kv"><b>${t("d_vuln")}:</b> ${h.vuln.map(v => `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}</span>`).join(" ")}</div>` : "";
   const cve = cveBlock(h);
@@ -653,7 +693,7 @@ function renderDetail(h) {
   return `<div class="detail">
     <div class="kv">${h.cname ? `<span data-tip="${esc(explainRec("cname"))}"><b>${t("d_cname")}:</b> ${esc(h.cname)}</span>` : ""}
       <span><b>${t("d_source")}:</b> ${h.source_brute ? "brute" : "passzív"}</span></div>
-    ${ipsTable}${tk}${cve}${svc}${vuln}${pq}${tech}${exp}${sans}${portsTbl}${full}</div>`;
+    ${ipsTable}${tk}${cve}${svc}${vuln}${pq}${tech}${fav}${exp}${sans}${portsTbl}${full}</div>`;
 }
 
 async function startScanFor(host) {   // egy domain teljes passzív vizsgálata a leltárból
@@ -710,7 +750,7 @@ function markHistory() {
 
 function resetView() {
   current = null; stopPoll();
-  ["results", "stats", "ctxbar", "posture", "scanpick", "activecard", "cvecard", "svccard", "seocard", "subcard"].forEach(id => $("#" + id).classList.add("hide"));
+  ["results", "stats", "ctxbar", "posture", "scanpick", "activecard", "cvecard", "svccard", "lkcard", "seocard", "subcard"].forEach(id => $("#" + id).classList.add("hide"));
   markHistory();
 }
 
@@ -726,6 +766,7 @@ $("#allgo").addEventListener("click", startAll);
 $("#activego").addEventListener("click", startActive);
 $("#cvego").addEventListener("click", startCve);
 $("#svcgo").addEventListener("click", startSvc);
+$("#lkgo").addEventListener("click", startLookalike);
 $("#seogo").addEventListener("click", startSeo);
 $("#seoadd").addEventListener("click", addSeoUrl);
 $("#seourl").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addSeoUrl(); } });

@@ -89,6 +89,8 @@ class DB:
             "svc_done": "INTEGER DEFAULT 0", "svc_total": "INTEGER DEFAULT 0",
             "seo_status": "TEXT DEFAULT 'none'", "seo_stage": "TEXT",
             "seo_done": "INTEGER DEFAULT 0", "seo_total": "INTEGER DEFAULT 0", "seo": "TEXT",
+            "lk_status": "TEXT DEFAULT 'none'", "lk_done": "INTEGER DEFAULT 0", "lk_total": "INTEGER DEFAULT 0",
+            "lookalike": "TEXT",
         }
         for col, decl in add.items():
             if col not in have:
@@ -157,6 +159,11 @@ class DB:
                          (stage, done, total, scan_id))
         self._cx.commit()
 
+    def set_lookalike(self, scan_id: str, data: dict | None, status: str, done: int = 0, total: int = 0) -> None:
+        self._cx.execute("UPDATE scans SET lookalike=COALESCE(?, lookalike), lk_status=?, lk_done=?, lk_total=? WHERE id=?",
+                         (json.dumps(data) if data is not None else None, status, done, total, scan_id))
+        self._cx.commit()
+
     def set_seo(self, scan_id: str, seo: dict) -> None:
         self._cx.execute("UPDATE scans SET seo=? WHERE id=?", (json.dumps(seo), scan_id))
         self._cx.commit()
@@ -183,6 +190,7 @@ class DB:
         d["posture"] = json.loads(d["posture"]) if d.get("posture") else None
         d["wildcard"] = json.loads(d["wildcard"]) if d.get("wildcard") else []
         d["seo"] = json.loads(d["seo"]) if d.get("seo") else None
+        d["lookalike"] = json.loads(d["lookalike"]) if d.get("lookalike") else None
         return d
 
     def recent_scans(self, limit: int = 40) -> list[dict]:
