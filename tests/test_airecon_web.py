@@ -58,10 +58,24 @@ class WebTest(unittest.TestCase):
         self.assertEqual(started["budget_usd"], 20.0)            # a felső korlátra vágva
         self.assertEqual(started["seeds"], ["example.com", "8.8.8.8"])
         self.assertTrue(started["anon"])
+        self.assertEqual(started["model"], "claude-opus-5-5")             # alapértelmezés
         ids = [x["id"] for x in self.c.get("/api/ai/runs").json()]
         self.assertIn(rid, ids)
         self.assertEqual(self.c.get(f"/api/ai/run/{rid}/graph").json(), {"nodes": [], "edges": []})
         self.assertEqual(self.c.post(f"/api/ai/run/{rid}/stop").status_code, 409)
+
+    def test_model_choice(self):
+        got = {}
+
+        async def fake_start(db, seeds, **kw):
+            got.update(kw)
+            return kw["run_id"], {}
+        with mock.patch.object(rrun, "key_available", lambda: True), mock.patch.object(rrun, "start", fake_start):
+            self.assertEqual(self.c.post("/api/ai/run", json={**OK_BODY, "model": "claude-haiku-5-5"}).status_code, 400)
+            self.assertEqual(self.c.post("/api/ai/run", json={**OK_BODY, "model": "claude-sonnet-5-5"}).status_code, 200)
+        self.assertEqual(got["model"], "claude-sonnet-5-5")
+        self.assertEqual([m["id"] for m in self.c.get("/api/ai/status").json()["models"]],
+                         ["claude-opus-5-5", "claude-sonnet-5-5"])
 
     def test_unknown_run_404(self):
         for path in ("/api/ai/run/ai-0000000000", "/api/ai/run/x/events", "/api/ai/run/../graph"):

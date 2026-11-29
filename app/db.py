@@ -211,6 +211,15 @@ class DB:
             (scan_id, host, json.dumps(data)))
         self._cx.commit()
 
+    def update_host_fields(self, scan_id: str, host: str, fields: dict) -> None:
+        """Csak a megadott mezők felülírása (a host többi mezője marad) – így két párhuzamosan futó fázis
+        (pl. aktív + kitett eszközök) nem írja felül egymás eredményét."""
+        r = self._cx.execute("SELECT data FROM results WHERE scan_id=? AND host=?", (scan_id, host)).fetchone()
+        data = json.loads(r["data"]) if r else {}
+        data.update(fields)
+        data.pop("host", None)
+        self.upsert_host(scan_id, host, data)
+
     def hosts(self, scan_id: str) -> list[dict]:
         rows = self._cx.execute("SELECT host,data FROM results WHERE scan_id=? ORDER BY host", (scan_id,)).fetchall()
         out = []

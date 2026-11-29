@@ -20,6 +20,9 @@ from app.airecon.store import Store
 MAX_RUNS = int(os.getenv("RECON_AI_MAX", "1"))
 MAX_SEEDS = 10
 LIMITS = {"budget": (0.5, 20.0), "minutes": (5, 240), "max_depth": (1, 4)}
+# Választható modellek (az első az alap). A Haiku szándékosan nincs: nincs hozzá szerveroldali refusal-fallback.
+MODELS = [{"id": "claude-opus-5-5", "label": "Opus 5.5", "price": 1.0},
+          {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "price": 0.5}]
 _RUN_ID = re.compile(r"^ai-[0-9a-f]{10}$")
 
 
@@ -46,7 +49,8 @@ def make_router(db) -> APIRouter:
 
     @r.get("/status")
     async def status():
-        return {"available": rrun.key_available(), "running": _live(), "max_runs": MAX_RUNS, "limits": LIMITS}
+        return {"available": rrun.key_available(), "running": _live(), "max_runs": MAX_RUNS, "limits": LIMITS,
+                "models": MODELS}
 
     @r.post("/run")
     async def start_run(request: Request):
@@ -72,13 +76,16 @@ def make_router(db) -> APIRouter:
             depth = int(min(max(int(body.get("max_depth", 3)), LIMITS["max_depth"][0]), LIMITS["max_depth"][1]))
         except (TypeError, ValueError):
             raise HTTPException(400, "invalid number")
+        model = body.get("model") or MODELS[0]["id"]
+        if model not in {m["id"] for m in MODELS}:
+            raise HTTPException(400, "unknown model")
         anon = body.get("anon")
         anon = anon if isinstance(anon, bool) else None
         run_id = rrun.new_run_id()
 
         async def go():
             try:
-                await rrun.start(db, seeds, budget_usd=budget, minutes=minutes, max_depth=depth, anon=anon,
+                await rrun.start(db, seeds, budget_usd=budget, minutes=minutes, max_depth=depth, anon=anon, model=model,
                                  run_id=run_id, registry=agents)
             except asyncio.CancelledError:
                 pass                              # a start() „canceled”-re állította

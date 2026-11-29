@@ -14,6 +14,12 @@
       kicker: "Önjáró felderítés · LLM-ügynök", back: "← Recon",
       lead: "Megadod a célt és a keretet, az ügynök pedig magától dönti el, mit vizsgáljon: felderít, szkennel, ellenőriz, követi a nyomokat, és a végén angol riportot ír. Csak a beépített, GET-alapú ellenőrzéseket hívhatja; a hatókört a kód kényszeríti.",
       chip_model: "modell", chip_tools: "eszköz", chip_scope: "CDN/felhő portscan tiltva",
+      sp_none: "még nincs futás", sp_live: "élő futás", sp_last: "legutóbbi futás",
+      sp_nums: (h, a, s, f) => `${h} host · ${a} él · ${s} szkennelt · ${f} lelet`,
+      sp_leg: ["talált", "él", "szkennelt", "lelet", "CDN/felhő"], sp_depth: "mélység",
+      model: "Modell", price_half: "½ ár",
+      model_hint: { "claude-opus-5-5": "A legerősebb következtetés (támadási útvonalak). Tapasztalat: egy domain ~0,2–0,3 USD.",
+                    "claude-sonnet-5-5": "Kb. fele ár, a legtöbb felderítéshez elég. Több kategóriában utasíthat el, és gyengébben köthet össze tényeket." },
       launch: "Indító konzol", launch_sub: "mission parameters",
       seeds: "Célpontok", seeds_hint: "Domain vagy nyilvános IP, szóközzel / vesszővel elválasztva (max. 10).",
       budget: "Keret", minutes: "Időkeret", depth: "Bővítési mélység",
@@ -28,7 +34,7 @@
       st: { running: "fut", done: "kész", partial: "részleges", canceled: "megszakítva", error: "hiba" },
       g_budget: "Keret", g_time: "Idő", g_hosts: "Hostok", g_find: "Találatok",
       alive: "él", scanned: "szkennelve", of: "/", min: "perc", crit: "kritikus",
-      graph: "Felderítési gráf", graph_meta: (g, t, f) => `${g} cél · ${t} lépés · ${f} következtetés`,
+      graph: "Felderítési folyamat", graph_meta: (g, t, f) => `${g} cél · ${t} lépés · ${f} következtetés`,
       lg_core: "futás", lg_goal: "cél", lg_tool: "eszközhívás", lg_find: "következtetés",
       feed: "Élő napló", report: "AI riport", report_wait: "A riport a futás végén készül el…",
       report_none: "Ehhez a futáshoz nincs riport.",
@@ -36,13 +42,20 @@
       new_hosts: "Új hostok", gone_hosts: "Eltűnt hostok", changed: "Változott",
       links_inv: "Leltár a klasszikus nézetben", links_graph: "Kapcsolati gráf", links_rep: "Részletes riport",
       foot: "Csak engedélyezett célpontra · a futás költséggel jár",
-      k: { goal: "CÉL", tool: "ESZKÖZ", note: "AI", find: "LELET", done: "KÉSZ", stop: "STOP", ref: "ELUTASÍTVA", sum: "RIPORT" },
+      k: { goal: "CÉL", tool: "ESZKÖZ", note: "AI", find: "LELET", done: "KÉSZ", stop: "STOP", ref: "ELUTASÍTVA", sum: "RIPORT", deleg: "ALAGENS" },
+      lg_sub: "alagens",
       err: "Hiba", seeds_none: "Adj meg legalább egy domaint vagy nyilvános IP-t.",
     },
     en: {
       kicker: "Autonomous reconnaissance · LLM agent", back: "← Recon",
       lead: "Give it the targets and a budget; the agent decides on its own what to look at next: it discovers, scans, checks, follows leads, and writes an English report at the end. It can only call the built-in, GET-based checks, and the scope is enforced in code.",
       chip_model: "model", chip_tools: "tools", chip_scope: "no port scans of CDN/cloud",
+      sp_none: "no runs yet", sp_live: "live run", sp_last: "latest run",
+      sp_nums: (h, a, s, f) => `${h} hosts · ${a} alive · ${s} scanned · ${f} findings`,
+      sp_leg: ["found", "alive", "scanned", "finding", "CDN/cloud"], sp_depth: "depth",
+      model: "Model", price_half: "½ price",
+      model_hint: { "claude-opus-5-5": "Strongest reasoning (attack paths). Observed: one domain ~0.2–0.3 USD.",
+                    "claude-sonnet-5-5": "About half the price, enough for most recon. Refuses in more categories and may connect facts less deeply." },
       launch: "Launch console", launch_sub: "mission parameters",
       seeds: "Targets", seeds_hint: "Domains or public IPs, separated by spaces / commas (max 10).",
       budget: "Budget", minutes: "Time limit", depth: "Expansion depth",
@@ -57,7 +70,7 @@
       st: { running: "running", done: "done", partial: "partial", canceled: "canceled", error: "error" },
       g_budget: "Budget", g_time: "Time", g_hosts: "Hosts", g_find: "Findings",
       alive: "alive", scanned: "scanned", of: "/", min: "min", crit: "critical",
-      graph: "Exploration graph", graph_meta: (g, t, f) => `${g} goals · ${t} steps · ${f} conclusions`,
+      graph: "Investigation flow", graph_meta: (g, t, f) => `${g} goals · ${t} steps · ${f} conclusions`,
       lg_core: "run", lg_goal: "goal", lg_tool: "tool call", lg_find: "conclusion",
       feed: "Live feed", report: "AI report", report_wait: "The report is written at the end of the run…",
       report_none: "No report for this run.",
@@ -65,7 +78,8 @@
       new_hosts: "New hosts", gone_hosts: "Gone hosts", changed: "Changed",
       links_inv: "Inventory in the classic view", links_graph: "Relationship graph", links_rep: "Detailed report",
       foot: "Authorized targets only · runs cost money",
-      k: { goal: "GOAL", tool: "TOOL", note: "AI", find: "FINDING", done: "DONE", stop: "STOP", ref: "REFUSED", sum: "REPORT" },
+      k: { goal: "GOAL", tool: "TOOL", note: "AI", find: "FINDING", done: "DONE", stop: "STOP", ref: "REFUSED", sum: "REPORT", deleg: "SUB-AGENT" },
+      lg_sub: "sub-agent",
       err: "Error", seeds_none: "Give at least one domain or public IP.",
     },
   };
@@ -100,6 +114,7 @@
     set("kicker", t.kicker); set("lead", t.lead); set("back", t.back);
     set("t_launch", t.launch); set("t_launch_sub", t.launch_sub); set("t_seeds", t.seeds); set("t_seeds_hint", t.seeds_hint);
     set("t_budget", t.budget); set("t_minutes", t.minutes); set("t_depth", t.depth); set("t_depth_hint", t.depth_hint);
+    set("t_model", t.model); renderModels();
     set("t_privacy", t.privacy); set("t_anon", t.anon); set("t_anon_hint", t.anon_hint); set("t_authz", t.authz);
     set("t_go", t.go); set("t_est", t.est); set("nokey", t.nokey); set("t_runs", t.runs); set("t_foot", t.foot);
     set("to-list", t.to_list); set("t_graph", t.graph); set("t_feed", t.feed); set("t_report", t.report); set("t_diff", t.diff);
@@ -128,9 +143,17 @@
   function renderHeroChips() {
     const t = T();
     $("#herochips").innerHTML =
-      `<span class="chip">${t.chip_model} <b>claude-opus-5-5</b></span>` +
-      `<span class="chip">13 <b>${t.chip_tools}</b></span>` +
+      `<span class="chip">${t.chip_model} <b>${esc((status.models || []).map((m) => m.label).join(" / ") || "Opus 5.5")}</b></span>` +
+      `<span class="chip">14 <b>${t.chip_tools}</b></span>` +
       `<span class="chip"><b>⛨</b> ${t.chip_scope}</span>`;
+  }
+  let model = null;
+  function renderModels() {
+    const t = T(), box = $("#model"), ms = status.models || [{ id: "claude-opus-5-5", label: "Opus 5.5", price: 1 }];
+    if (!model || !ms.some((m) => m.id === model)) model = ms[0].id;
+    box.innerHTML = ms.map((m) => `<button type="button" data-v="${esc(m.id)}" aria-pressed="${m.id === model}">${esc(m.label)}` +
+      (m.price < 1 ? `<small>${esc(t.price_half)}</small>` : "") + `</button>`).join("");
+    $("#t_model_hint").textContent = (t.model_hint || {})[model] || "";
   }
   function updateSliders() {
     $("#budget_v").textContent = usd($("#budget").value);
@@ -150,6 +173,12 @@
       if (!b) return;
       $("#depth").querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     });
+    $("#model").addEventListener("click", (ev) => {
+      const b = ev.target.closest("button");
+      if (!b) return;
+      model = b.dataset.v;
+      renderModels();
+    });
     $("#go").addEventListener("click", async () => {
       const err = $("#err");
       err.classList.add("hide");
@@ -158,7 +187,7 @@
       try {
         const r = await api("/api/ai/run", { method: "POST", body: JSON.stringify({
           seeds: $("#seeds").value, budget: Number($("#budget").value), minutes: Number($("#minutes").value),
-          max_depth: depth, anon: $("#anon").checked, authorized: $("#authorized").checked }) });
+          max_depth: depth, anon: $("#anon").checked, model, authorized: $("#authorized").checked }) });
         location.hash = r.id;
       } catch (e) {
         err.textContent = `${T().err}: ${e.message}`;
@@ -168,15 +197,84 @@
     });
   }
 
-  function blips(runs) {
-    const g = $("#blips");
-    g.innerHTML = "";
-    runs.slice(0, 14).forEach((r, i) => {
-      const a = (i * 137.5) * Math.PI / 180, rad = 22 + (i * 23) % 70;
-      const c = svg("circle", { cx: 100 + rad * Math.cos(a), cy: 100 + rad * Math.sin(a), r: r.critical ? 3.6 : 2.6,
-        class: "blip" + (r.critical ? " crit" : r.status === "running" ? "" : r.status === "error" ? " high" : "") }, g);
-      c.style.animationDelay = `${(i * 0.37) % 2.6}s`;
+  // ---- terjedési térkép: a legutóbbi / éppen futó vizsgálat hostjai mélység szerint ----
+  let spreadRun = null, spreadSeen = new Set(), spreadTimer = null;
+  const SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
+  function hostState(h) {
+    let worst = -1, sev = null;
+    ["vuln", "cve", "svc"].forEach((k) => (h[k] || []).forEach((f) => {
+      const r = SEV_RANK[f.severity] ?? -1;
+      if (r > worst) { worst = r; sev = f.severity; }
+    }));
+    if (worst >= 2) return sev;
+    const cdn = (h.ips_info || []).length && (h.ips_info || []).every((i) => /cloudflare|akamai|fastly|amazon|google|microsoft|azure|incapsula|imperva/i.test(i.org || ""));
+    if (cdn) return "cdn";
+    if (h.scanned) return "scanned";
+    return h.alive ? "alive" : "found";
+  }
+  function hash(s) { let x = 2166136261; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619); } return (x >>> 0) / 4294967296; }
+  function drawSpread(run, scan) {
+    const t = T(), s = $("#spread-svg");
+    s.innerHTML = "";
+    const defs = svg("defs", {}, s), rg = svg("radialGradient", { id: "sp-halo" }, defs);
+    svg("stop", { offset: "0", "stop-color": "var(--ai-accent)", "stop-opacity": ".22" }, rg);
+    svg("stop", { offset: "1", "stop-color": "var(--ai-accent)", "stop-opacity": "0" }, rg);
+    svg("circle", { cx: 100, cy: 100, r: 98, class: "sp-halo" }, s);
+    const R = [0, 34, 58, 80, 96];
+    const hosts = (scan && scan.hosts) || [];
+    const byDepth = [[], [], [], [], []];
+    hosts.forEach((h) => byDepth[Math.min(4, Math.max(0, Number(h.ai_depth) || 0) + 1)].push(h));
+    const maxD = byDepth.reduce((m, a, i) => (a.length ? i : m), 0);
+    for (let d = 1; d <= 4; d++) {
+      svg("circle", { cx: 100, cy: 100, r: R[d], class: "sp-ring" + (run && run.live && d === maxD ? " active" : "") }, s);
+      if (byDepth[d].length) { const tl = svg("text", { x: 100 + R[d] + 1.5, y: 98, class: "sp-dl" }, s); tl.textContent = String(d - 1); }
+    }
+    if (!run) {
+      const e = svg("text", { x: 100, y: 140, class: "sp-empty" }, s); e.textContent = t.sp_none;
+    }
+    const linkG = svg("g", {}, s), dotG = svg("g", {}, s);
+    byDepth.forEach((arr, d) => {
+      if (!d) return;
+      arr.sort((a, b) => hash(a.host) - hash(b.host)).forEach((h, i) => {
+        const a = (i / arr.length) * Math.PI * 2 + hash(run.id + d) * Math.PI * 2;
+        const x = 100 + R[d] * Math.cos(a), y = 100 + R[d] * Math.sin(a);
+        if (d > 1) svg("line", { x1: 100 + R[d - 1] * Math.cos(a), y1: 100 + R[d - 1] * Math.sin(a), x2: x, y2: y, class: "sp-link" }, linkG);
+        const st = hostState(h);
+        const fresh = spreadSeen.size && !spreadSeen.has(h.host);
+        const c = svg("circle", { cx: x.toFixed(2), cy: y.toFixed(2), r: st === "critical" || st === "high" ? 3.4 : 2.4,
+          class: `sp-h ${st}${fresh ? " fresh" : ""}` }, dotG);
+        const tt = document.createElementNS(SVGNS, "title"); tt.textContent = `${h.host} · ${st}`; c.appendChild(tt);
+        spreadSeen.add(h.host);
+      });
     });
+    svg("circle", { cx: 100, cy: 100, r: 14, class: "sp-core" }, s);
+    const ct = svg("text", { x: 100, y: 100, class: "sp-core-t" }, s); ct.textContent = "AI";
+    // felirat + számok + jelmagyarázat
+    $("#spread").setAttribute("href", run ? "#" + run.id : "#");
+    $("#sc-title").textContent = run ? `${run.live ? "● " + t.sp_live : t.sp_last} · ${(run.seeds || []).join(", ")}` : "";
+    const alive = hosts.filter((h) => h.alive).length, scanned = hosts.filter((h) => h.scanned).length;
+    const finds = hosts.reduce((n, h) => n + ["vuln", "cve", "svc"].reduce((m, k) => m + (h[k] || []).length, 0), 0);
+    $("#sc-nums").textContent = run ? t.sp_nums(hosts.length, alive, scanned, finds) + ` · ${t.sp_depth} 0–${Math.max(0, maxD - 1)}` : "";
+    const cols = ["var(--ai-muted)", "var(--ai-accent)", "var(--ai-accent-2)", "var(--ai-high)"];
+    $("#sc-leg").innerHTML = t.sp_leg.map((l, i) => i < 4 ? `<span><i style="background:${cols[i]}"></i>${esc(l)}</span>`
+      : `<span><i style="border:1px solid var(--ai-accent)"></i>${esc(l)}</span>`).join("");
+  }
+  async function refreshSpread(runs) {
+    clearTimeout(spreadTimer);
+    const run = runs.find((r) => r.live) || runs[0] || null;
+    if (!run) { spreadRun = null; drawSpread(null, null); return; }
+    if (!spreadRun || spreadRun.id !== run.id) spreadSeen = new Set();
+    spreadRun = run;
+    let scan = null;
+    try { scan = await api("/api/scan/" + run.id); } catch (e) { /* még nincs */ }
+    if (currentRun) return;                        // közben átváltott a futás-nézetre
+    drawSpread(run, scan);
+    if (run.live) spreadTimer = setTimeout(async () => {
+      if (currentRun) return;
+      let rs = [];
+      try { rs = await api("/api/ai/runs"); } catch (e) { /* no-op */ }
+      refreshSpread(rs);
+    }, 4000);
   }
 
   async function showList() {
@@ -184,11 +282,13 @@
     $("#v-run").classList.add("hide");
     try { status = await api("/api/ai/status"); } catch (e) { status = { available: false, running: [] }; }
     $("#nokey").classList.toggle("hide", !!status.available);
+    renderModels();
+    renderHeroChips();
     canGo();
     let runs = [];
     try { runs = await api("/api/ai/runs"); } catch (e) { /* üres */ }
     $("#runs_count").textContent = T().runs_count(runs.length);
-    blips(runs);
+    refreshSpread(runs);
     const box = $("#runs");
     if (!runs.length) { box.innerHTML = `<div class="empty">${esc(T().no_runs)}</div>`; return; }
     box.innerHTML = runs.map((r) => {
@@ -204,7 +304,7 @@
   }
 
   // ------------------------------------------------------------------ futás-nézet
-  let currentRun = null, lastEv = 0, timer = null, run = null, scan = null, tick = 0, graphData = null, seenNodes = new Set();
+  let currentRun = null, lastEv = 0, timer = null, run = null, scan = null, tick = 0, graphData = null;
 
   function gaugeHtml(id, label) {
     return `<div class="panel gauge" id="g-${id}"><svg viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="32" class="g-bg"/><circle cx="40" cy="40" r="32" class="g-fg" stroke-dasharray="0 201"/></svg>
@@ -227,14 +327,15 @@
     $("#v-list").classList.add("hide");
     $("#v-run").classList.remove("hide");
     if (first) {
-      lastEv = 0; tick = 0; graphData = null; seenNodes = new Set(); scan = null;
+      lastEv = 0; tick = 0; graphData = null; scan = null; openStep = null;
       $("#feed").innerHTML = "";
       $("#summary").innerHTML = "";
-      $("#xg").innerHTML = "";
+      $("#flow").innerHTML = "";
       const t = T();
       $("#gauges").innerHTML = gaugeHtml("budget", t.g_budget) + gaugeHtml("time", t.g_time) + gaugeHtml("hosts", t.g_hosts) + gaugeHtml("find", t.g_find);
-      $("#legend").innerHTML = `<span><i style="background:var(--ai-accent)"></i>${esc(t.lg_core)} / ${esc(t.lg_goal)}</span>` +
+      $("#legend").innerHTML = `<span><i style="background:var(--ai-accent)"></i>${esc(t.lg_goal)}</span>` +
         `<span><i style="background:var(--ai-accent-2)"></i>${esc(t.lg_tool)}</span>` +
+        `<span><i style="background:var(--ai-ok)"></i>${esc(t.lg_sub)}</span>` +
         `<span><i style="background:var(--ai-crit)"></i>${esc(t.lg_find)}</span>`;
       window.scrollTo(0, 0);
     }
@@ -256,7 +357,7 @@
       }
       if (evs.length || !graphData) {
         graphData = await api(`/api/ai/run/${id}/graph`);
-        drawGraph(graphData, run.live);
+        renderFlow(graphData, run.live);
       }
       renderRunHead();
       renderGauges();
@@ -343,10 +444,12 @@
       case "refusal": k = t.k.ref; cls = "k-ref"; x = esc(p.category || "refusal"); break;
       case "stop": k = t.k.stop; cls = "k-stop"; x = esc(p.reason); break;
       case "summary": k = t.k.sum; cls = "k-done"; x = "✓"; break;
+      case "delegate": k = t.k.deleg; cls = "k-deleg"; x = `<b>${esc(p.to)}</b> — ${esc(p.task)}<small>${esc(p.model)} · ${esc(p.hosts)} hosts · ${usd(p.budget_usd)}</small>`; break;
       default: return;   // cost: a mérő mutatja
     }
     const feed = $("#feed");
     setCursor(false);
+    if (p.agent && p.agent !== "main" && e.kind !== "delegate") x = `<span class="who">${esc(p.agent)}</span>` + x;
     feed.insertAdjacentHTML("beforeend", `<div class="fl"><span class="ts">${ts}</span><span class="k ${cls}">${esc(k)}</span><span class="x">${x}</span></div>`);
     if (run && run.live) setCursor(true);
     feed.scrollTop = feed.scrollHeight;
@@ -399,94 +502,72 @@
     $("#diff").innerHTML = html;
   }
 
-  // ---- sugaras felderítési gráf ----
-  function drawGraph(g, live) {
-    const t = T(), s = $("#xg");
-    s.innerHTML = "";
-    const nodes = new Map(g.nodes.map((n) => [n.id, Object.assign({ kids: [] }, n)]));
-    const parent = new Map();
-    g.edges.forEach((e) => { if (nodes.has(e.from) && nodes.has(e.to)) { nodes.get(e.from).kids.push(nodes.get(e.to)); parent.set(e.to, e.from); } });
-    const roots = [...nodes.values()].filter((n) => !parent.has(n.id));
-    const core = { id: "core", kind: "core", kids: roots };
-    const leaves = (n) => n._l || (n._l = n.kids.length ? n.kids.reduce((a, k) => a + leaves(k), 0) : 1);
-    const RAD = [0, 120, 215, 295, 355];
-    const C = 400;
-    const place = (n, a0, a1, d) => {
-      n._a = (a0 + a1) / 2; n._d = d;
-      const r = RAD[Math.min(d, RAD.length - 1)];
-      n._x = C + r * Math.cos(n._a); n._y = C + r * Math.sin(n._a);
-      let a = a0;
-      n.kids.forEach((k) => { const span = (a1 - a0) * leaves(k) / leaves(n); place(k, a, a + span, d + 1); a += span; });
+  // ---- felderítési folyamat: célok kártyán, alattuk a lépések és leletek időrendben, alagensek behúzva ----
+  let openStep = null;
+  function renderFlow(g, live) {
+    const t = T(), box = $("#flow");
+    const byId = new Map(g.nodes.map((n) => [n.id, n]));
+    const kids = new Map(), hasParent = new Set();
+    g.edges.forEach((e) => { if (!kids.has(e.from)) kids.set(e.from, []); kids.get(e.from).push(e.to); hasParent.add(e.to); });
+    const latest = live ? Math.max(-1, ...g.nodes.filter((n) => n.kind === "tool_call").map((n) => n.id)) : -1;
+    const brief = (n) => {
+      const kv = {};
+      String(n.detail || "").split(",").forEach((x) => { const m = x.match(/^\s*(\w+): (.*)$/); if (m) kv[m[1]] = m[2].trim(); });
+      if (kv.error) return "";
+      if (kv.added) return `+${kv.added} host`;
+      if (kv.hosts) return `${kv.hosts} host`;
+      if (kv.prefix_total) return `${kv.prefix_total} prefix`;
+      if (kv.total) return `${kv.total} host`;
+      return "";
     };
-    place(core, -Math.PI / 2, Math.PI * 1.5, 0);
-    core._x = C; core._y = C;
-    // háttér: halo, sugárirányú rács, skála-osztások, forgó pályák
-    const defs = svg("defs", {}, s), rg = svg("radialGradient", { id: "xg-halo", cx: "50%", cy: "50%", r: "50%" }, defs);
-    svg("stop", { offset: "0", "stop-color": "var(--ai-accent)", "stop-opacity": ".18" }, rg);
-    svg("stop", { offset: "1", "stop-color": "var(--ai-accent)", "stop-opacity": "0" }, rg);
-    svg("circle", { cx: C, cy: C, r: 380, class: "xg-halo" }, s);
-    for (let i = 0; i < 24; i++) {
-      const a = Math.PI * 2 * i / 24, c = Math.cos(a), sn = Math.sin(a);
-      svg("line", { x1: C + 60 * c, y1: C + 60 * sn, x2: C + 372 * c, y2: C + 372 * sn, class: "xg-spoke" }, s);
-    }
-    for (let i = 0; i < 120; i++) {
-      const a = Math.PI * 2 * i / 120, c = Math.cos(a), sn = Math.sin(a), l = i % 10 ? 6 : 14;
-      svg("line", { x1: C + 386 * c, y1: C + 386 * sn, x2: C + (386 - l) * c, y2: C + (386 - l) * sn, class: "xg-tick" }, s);
-    }
-    RAD.slice(1).forEach((r) => svg("circle", { cx: C, cy: C, r, class: "xg-ring" }, s));
-    svg("circle", { cx: C, cy: C, r: 392, class: "xg-orbit" }, s);
-    svg("circle", { cx: C, cy: C, r: 160, class: "xg-orbit rev" }, s);
-    const edgeG = svg("g", {}, s), nodeG = svg("g", {}, s), lblG = svg("g", {}, s);
-    const all = [];
-    const walk = (n) => { all.push(n); n.kids.forEach(walk); };
-    walk(core);
-    const newest = g.nodes.length ? Math.max(...g.nodes.map((n) => n.id)) : -1;
-    all.forEach((n) => n.kids.forEach((k) => {
-      const mx = (n._x + k._x) / 2 + (C - (n._x + k._x) / 2) * 0.18, my = (n._y + k._y) / 2 + (C - (n._y + k._y) / 2) * 0.18;
-      svg("path", { d: `M${n._x.toFixed(1)} ${n._y.toFixed(1)} Q${mx.toFixed(1)} ${my.toFixed(1)} ${k._x.toFixed(1)} ${k._y.toFixed(1)}`,
-        class: "xg-edge" + (live && k.id === newest ? " new" : "") }, edgeG);
-    }));
-    all.forEach((n) => {
-      const grp = svg("g", { class: "xg-node" + (n.kind !== "core" && !seenNodes.has(n.id) && seenNodes.size ? " fresh" : "") }, nodeG);
-      if (n.kind === "core") {
-        if (live) svg("circle", { cx: C, cy: C, r: 34, class: "xg-core-pulse" }, grp);
-        svg("circle", { cx: C, cy: C, r: 34, class: "n-core" }, grp);
-        const tx = svg("text", { x: C, y: C, class: "n-core-t" }, grp); tx.textContent = "AI";
-        return;
+    const chip = (n) => {
+      if (n.kind === "tool_call") {
+        const tool = String(n.label).split(":")[0], b = brief(n);
+        return `<button type="button" class="st${n.error ? " err" : ""}${n.id === latest ? " latest" : ""}" data-n="${n.id}" aria-expanded="${openStep === n.id}"><b>${esc(tool)}</b>${b ? " · " + esc(b) : ""}</button>`;
       }
-      seenNodes.add(n.id);
-      if (n.kind === "goal") {
-        const r = 11, pts = [0, 1, 2, 3, 4, 5].map((i) => { const a = Math.PI / 3 * i + Math.PI / 6; return `${(n._x + r * Math.cos(a)).toFixed(1)},${(n._y + r * Math.sin(a)).toFixed(1)}`; }).join(" ");
-        svg("polygon", { points: pts, class: "n-goal" + (n.status === "closed" ? " closed" : "") }, grp);
-        const txt = n.label.length > 26 ? n.label.slice(0, 25) + "…" : n.label;
-        const right = n._x >= C;
-        const lb = svg("text", { x: (n._x + (right ? 16 : -16)).toFixed(1), y: (n._y + 4).toFixed(1), class: "xg-lbl", "text-anchor": right ? "start" : "end" }, lblG);
-        lb.textContent = txt;
-      } else if (n.kind === "tool_call") {
-        svg("circle", { cx: n._x, cy: n._y, r: 6, class: "n-tool" + (n.error ? " err" : "") }, grp);
-      } else if (n.kind === "finding") {
-        svg("circle", { cx: n._x, cy: n._y, r: n.severity === "critical" ? 11 : 9, class: "n-find " + (n.severity || "info") }, grp);
+      if (n.kind === "finding") {
+        const title = String(n.label).split(": ").slice(1).join(": ") || n.label;
+        return `<button type="button" class="fd ${esc(n.severity || "info")}" data-n="${n.id}" aria-expanded="${openStep === n.id}">${esc(n.severity || "")} · ${esc(title)}</button>`;
       }
-      grp.addEventListener("mouseenter", () => showTip(n));
-      grp.addEventListener("mouseleave", hideTip);
-      grp.addEventListener("click", () => showTip(n));
-    });
+      return "";
+    };
+    const detail = (n) => {
+      if (openStep !== n.id) return "";
+      const head = n.kind === "finding" ? `${t.lg_find} · ${n.severity}` : t.lg_tool;
+      return `<div class="sd"><b>${esc(head)}</b>${esc(n.label)}${n.detail ? `<br>${esc(n.detail)}` : ""}</div>`;
+    };
+    const goal = (n) => {
+      const ch = (kids.get(n.id) || []).map((id) => byId.get(id)).filter(Boolean).sort((a, b) => a.id - b.id);
+      const steps = ch.filter((c) => c.kind === "tool_call" || c.kind === "finding");
+      const subs = ch.filter((c) => c.kind === "goal" || c.kind === "delegate");
+      const open = steps.find((c) => c.id === openStep);
+      return `<div class="fg${n.status === "closed" ? " closed" : ""}${n.agent && n.agent !== "main" ? " sub" : ""}">
+        <div class="fg-h"><span class="fg-i">⬢</span><span class="fg-t">${esc(n.label)}</span></div>
+        ${n.result ? `<p class="fg-r">${esc(n.result)}</p>` : ""}
+        ${steps.length ? `<div class="steps">${steps.map(chip).join("")}</div>` : ""}
+        ${open ? detail(open) : ""}
+        ${subs.map((s2) => s2.kind === "goal" ? goal(s2) : deleg(s2)).join("")}
+      </div>`;
+    };
+    const deleg = (n) => {
+      const ch = (kids.get(n.id) || []).map((id) => byId.get(id)).filter(Boolean).sort((a, b) => a.id - b.id);
+      return `<div class="sub-g"><div class="sub-h">◆ ${esc(n.label)} <small>${esc(n.detail || "")}</small></div>${ch.filter((c) => c.kind === "goal").map(goal).join("")}</div>`;
+    };
+    const roots = g.nodes.filter((n) => !hasParent.has(n.id) && n.kind === "goal").sort((a, b) => a.id - b.id);
+    box.innerHTML = roots.map(goal).join("") || `<div class="empty">—</div>`;
     const c = (k) => g.nodes.filter((n) => n.kind === k).length;
     $("#graph_meta").textContent = t.graph_meta(c("goal"), c("tool_call"), c("finding"));
   }
-  function showTip(n) {
-    const tip = $("#xtip"), s = $("#xg"), box = s.getBoundingClientRect(), k = box.width / 800;
-    const kind = { goal: T().lg_goal, tool_call: T().lg_tool, finding: `${T().lg_find} · ${n.severity}` }[n.kind] || n.kind;
-    tip.innerHTML = `<b>${esc(kind)}</b>${esc(n.label)}${n.detail ? `<div class="hint">${esc(n.detail)}</div>` : ""}${n.result ? `<div class="hint">✓ ${esc(n.result)}</div>` : ""}`;
-    tip.classList.remove("hide");
-    const x = n._x * k, y = n._y * k;
-    tip.style.left = Math.min(Math.max(8, x + 14), box.width - tip.offsetWidth - 8) + "px";
-    tip.style.top = Math.min(Math.max(8, y + 14), box.height - tip.offsetHeight - 8) + "px";
-  }
-  function hideTip() { $("#xtip").classList.add("hide"); }
 
   function wireRun() {
     $("#to-list").addEventListener("click", () => { location.hash = ""; });
+    $("#flow").addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-n]");
+      if (!b) return;
+      const id = Number(b.dataset.n);
+      openStep = openStep === id ? null : id;
+      if (graphData) renderFlow(graphData, run && run.live);
+    });
     $("#stop").addEventListener("click", async () => {
       const b = $("#stop"), force = b.dataset.mode === "graceful";
       b.disabled = true;

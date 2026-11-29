@@ -38,23 +38,11 @@
         <p class="lead" id="lead"></p>
         <div class="chips" id="herochips"></div>
       </div>
-      <div class="radar" id="radar" aria-hidden="true">
-        <svg viewBox="0 0 200 200">
-          <defs>
-            <radialGradient id="rg-core" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="var(--ai-accent)" stop-opacity=".35"/><stop offset="1" stop-color="var(--ai-accent)" stop-opacity="0"/></radialGradient>
-            <linearGradient id="rg-sweep" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="var(--ai-accent)" stop-opacity="0"/><stop offset="1" stop-color="var(--ai-accent)" stop-opacity=".55"/></linearGradient>
-          </defs>
-          <circle cx="100" cy="100" r="96" class="r-ring"/>
-          <circle cx="100" cy="100" r="72" class="r-ring"/>
-          <circle cx="100" cy="100" r="48" class="r-ring"/>
-          <circle cx="100" cy="100" r="24" class="r-ring"/>
-          <path d="M100 4V196M4 100H196" class="r-cross"/>
-          <circle cx="100" cy="100" r="96" fill="url(#rg-core)"/>
-          <g class="r-sweep"><path d="M100 100 L196 100 A96 96 0 0 0 167.9 32.1 Z" fill="url(#rg-sweep)"/><path d="M100 100H196" class="r-beam"/></g>
-          <g id="blips"></g>
-          <circle cx="100" cy="100" r="3.5" class="r-dot"/>
-        </svg>
-      </div>
+      <a class="spread" id="spread" href="#">
+        <svg viewBox="0 0 200 200" id="spread-svg" role="img" aria-label="expansion map"></svg>
+        <div class="spread-cap"><span class="sc-title mono" id="sc-title"></span><span class="sc-nums mono" id="sc-nums"></span></div>
+        <div class="spread-leg mono" id="sc-leg"></div>
+      </a>
     </section>
 
     <section class="panel launch" id="launch">
@@ -66,6 +54,11 @@
           <textarea id="seeds" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="example.com"></textarea>
           <span class="hint" id="t_seeds_hint"></span>
         </label>
+        <div class="af model">
+          <span class="lbl" id="t_model"></span>
+          <div class="aseg wide" id="model" role="group"></div>
+          <span class="hint" id="t_model_hint"></span>
+        </div>
         <div class="af">
           <span class="lbl"><span id="t_budget"></span><b class="val mono" id="budget_v"></b></span>
           <input type="range" id="budget" min="0.5" max="20" step="0.5" value="2">
@@ -76,7 +69,7 @@
         </div>
         <div class="af">
           <span class="lbl" id="t_depth"></span>
-          <div class="seg" id="depth" role="group">
+          <div class="aseg" id="depth" role="group">
             <button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3" aria-pressed="true">3</button><button type="button" data-v="4">4</button>
           </div>
           <span class="hint" id="t_depth_hint"></span>
@@ -121,10 +114,7 @@
     <div class="run-grid">
       <section class="panel graph-panel">
         <div class="panel-head"><h2 id="t_graph"></h2><span class="tagline mono" id="graph_meta"></span></div>
-        <div class="xg-wrap">
-          <svg id="xg" viewBox="0 0 800 800" role="img" aria-label="exploration graph"></svg>
-          <div class="xtip hide" id="xtip" role="status"></div>
-        </div>
+        <div class="flow" id="flow"></div>
         <div class="legend" id="legend"></div>
       </section>
       <section class="panel feed-panel">

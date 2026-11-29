@@ -83,6 +83,13 @@ def scannable(ip: str, allow_private: bool) -> bool:
     return allow_private
 
 
+# Az aktív fázis által írt host-mezők (a többi fázis eredményét nem írja felül).
+_ACTIVE_FIELDS = ("ports", "scanned", "tech", "exposed_flags", "vuln", "pq", "takeover", "tls_sans")
+# A kitett eszközök / CVE fázisban egyszerre vizsgált hostok minimuma (kíméletes módban is): ezek könnyű GET-ek,
+# a hostonkénti detektor-párhuzamosságot a probe_services korlátozza.
+LIGHT_HOSTS = int(os.getenv("RECON_LIGHT_HOSTS", "6"))
+
+
 class Cancelled(Exception):
     pass
 
@@ -500,7 +507,7 @@ class Engine:
                                        if s.lower().lstrip("*.").endswith(self.domain)})
                         if sans:
                             d["tls_sans"] = sans
-                        self.db.upsert_host(self.id, host, d)
+                        self.db.update_host_fields(self.id, host, {k: d[k] for k in _ACTIVE_FIELDS if k in d})
                         if self.hdelay:
                             await asyncio.sleep(self.hdelay)
                     done += 1
@@ -632,7 +639,7 @@ class Engine:
             targets = [(h, d) for h, d in inv.items() if d.get("alive") and (only is None or h in only)]
             total = len(targets)
             self.db.set_cve_progress(self.id, "cve", 0, total)
-            sem = asyncio.Semaphore(self.hc)
+            sem = asyncio.Semaphore(max(self.hc, LIGHT_HOSTS))
             done = 0
             async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=False, verify=False) as client:
 
@@ -642,7 +649,7 @@ class Engine:
                         self._check()
                         findings = await self._cve_host(client, host, d)
                     d["cve"] = findings
-                    self.db.upsert_host(self.id, host, d)
+                    self.db.update_host_fields(self.id, host, {"cve": findings})
                     done += 1
                     self.db.set_cve_progress(self.id, "cve", done, total)
 
@@ -691,7 +698,7 @@ class Engine:
             targets = [(h, d) for h, d in inv.items() if d.get("alive") and (only is None or h in only)]
             total = len(targets)
             self.db.set_svc_progress(self.id, "svc", 0, total)
-            sem = asyncio.Semaphore(self.hc)
+            sem = asyncio.Semaphore(max(self.hc, LIGHT_HOSTS))
             done = 0
             async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=False, verify=False) as client:
 
@@ -701,7 +708,7 @@ class Engine:
                         self._check()
                         findings = await self._svc_host(client, host, d)
                     d["svc"] = findings
-                    self.db.upsert_host(self.id, host, d)
+                    self.db.update_host_fields(self.id, host, {"svc": findings})
                     done += 1
                     self.db.set_svc_progress(self.id, "svc", done, total)
 

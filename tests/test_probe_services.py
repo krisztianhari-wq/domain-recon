@@ -33,5 +33,33 @@ class OllamaTest(unittest.TestCase):
         self.assertIsNotNone(self.run_probe({"/": (200, "Ollama is running")}))
 
 
+class ParallelTest(unittest.TestCase):
+    def test_detectors_run_concurrently(self):
+        import time as _t
+
+        class Slow:
+            async def get(self, url, timeout=6, headers=None):
+                await asyncio.sleep(0.2)
+                return NS(status_code=404, text="", headers={})
+        t0 = _t.time()
+        asyncio.run(ps.probe_host(Slow(), "app.example.com", "192.0.2.1", [443]))
+        self.assertLess(_t.time() - t0, 2.0)          # 11 detektor × ~2-3 kérés × 0,2 s egymás után ~5 s lenne
+
+
+class FieldUpdateTest(unittest.TestCase):
+    def test_update_host_fields_keeps_other_fields(self):
+        import os
+        import tempfile
+        from app import db as dbm
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        db = dbm.DB(os.path.join(d.name, "t.db"))
+        self.addCleanup(db.close)
+        db.upsert_host("s", "h", {"ports": [{"port": 443}], "alive": True})
+        db.update_host_fields("s", "h", {"svc": [{"id": "x"}]})
+        h = db.hosts("s")[0]
+        self.assertEqual((h["ports"], h["svc"], h["alive"]), ([{"port": 443}], [{"id": "x"}], True))
+
+
 if __name__ == "__main__":
     unittest.main()

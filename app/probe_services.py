@@ -13,6 +13,7 @@ ismert sebezhető verzió (CVE) → a CVE súlyossága (high/critical).
 """
 from __future__ import annotations
 
+import asyncio
 import json
 
 import re
@@ -301,6 +302,7 @@ async def _portainer(client, origin, host=None):
 
 
 # Reverse proxy mögötti (80/443 vagy a felderített web-port) telepítésekhez: minden detektor.
+DETECTOR_PAR = 4          # egy hoston egyszerre futó detektorok
 _WEB_DETECTORS = [_openwebui, _flowise, _langflow, _n8n, _grafana, _cacti, _zabbix, _ollama, _netdata, _prometheus, _portainer]
 # Közvetlen IP:port – a jellemző default portok (proxy nélkül kitett szolgáltatások).
 _PORT_DETECTORS = {11434: _ollama, 19999: _netdata, 9090: _prometheus, 9000: _portainer, 9443: _portainer,
@@ -331,17 +333,23 @@ async def probe_host(client, host: str, ip: str, open_ports: list[int], timeout:
         if f and f["product"] not in found:
             found[f["product"]] = f
 
+    # Hostonként legfeljebb DETECTOR_PAR detektor fut egyszerre (korábban egymás után: 23 hoston ~5 perc).
+    sem = asyncio.Semaphore(DETECTOR_PAR)
+
+    async def _lim(det, origin, hhost):
+        async with sem:
+            await _run(det, origin, hhost)
+
     # 1) Reverse proxy / sima web (a host nevén, a felderített sémán)
     web = _web_scheme_for(open_ports or [])
     if web:
         scheme, port = web
         base = f"{scheme}://{host}" if port in (80, 443) else f"{scheme}://{host}:{port}"
-        for det in _WEB_DETECTORS:
-            await _run(det, base, host)
+        await asyncio.gather(*(_lim(det, base, host) for det in _WEB_DETECTORS))
 
-    # 2) Közvetlen IP:port a jellemző default portokon (ha nyitott, és még nincs meg a termék)
-    for p, det in _PORT_DETECTORS.items():
-        if p in set(open_ports or []) and ip:
-            await _run(det, f"http://{ip}:{p}", host)
+    # 2) Közvetlen IP:port a jellemző default portokon (ha nyitott, és még nincs meg a termék) – a web után,
+    #    hogy a reverse proxy mögötti találat legyen az elsődleges
+    ports = set(open_ports or [])
+    await asyncio.gather(*(_lim(det, f"http://{ip}:{p}", host) for p, det in _PORT_DETECTORS.items() if p in ports and ip))
 
     return list(found.values())

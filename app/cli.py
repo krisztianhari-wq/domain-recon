@@ -33,6 +33,7 @@ class _MemDB:
     def set_wildcard(self, _id, ips): self.meta["wildcard"] = ips
     def upsert_host(self, _id, host, data): self._h[host] = {k: v for k, v in data.items() if k != "host"}
     def hosts(self, _id): return [{**d, "host": h} for h, d in sorted(self._h.items())]
+    def update_host_fields(self, _id, host, fields): self._h.setdefault(host, {}).update({k: v for k, v in fields.items() if k != "host"})
     def get_scan(self, _id): return {**self.meta, "wildcard": self.meta["wildcard"]}
 
 

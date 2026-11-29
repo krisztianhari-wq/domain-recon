@@ -146,6 +146,26 @@ class AgentTest(unittest.TestCase):
         tr = client.calls[1]["messages"][-1]["content"][0]
         self.assertIn("'full' is disabled", tr["content"])
 
+    def test_tool_calls_in_one_turn_run_in_parallel(self):
+        import time as _t
+
+        async def slow(ctx, name, args):
+            await asyncio.sleep(0.3)
+            return {"ok": name}
+        with mock.patch.object(ag.rtools, "run_tool", slow):
+            t0 = _t.time()
+            client, run_id, res = self.go([
+                resp([use(1, "cve_check", intent="a", goal_id=0, hosts=["8.8.8.8"]),
+                      use(2, "exposed_tools", intent="b", goal_id=0, hosts=["8.8.8.8"]),
+                      use(3, "inventory", intent="c", goal_id=0, filter="all", page=0)]),
+                resp([use(4, "finish", reason="done")]),
+                resp([text("S")], stop="end_turn"),
+            ])
+            took = _t.time() - t0
+        self.assertLess(took, 0.8)                                    # 3 × 0,3 s egymás után 0,9 s lenne
+        trs = [c for c in client.calls[1]["messages"][-1]["content"] if isinstance(c, dict) and c.get("type") == "tool_result"]
+        self.assertEqual([c["tool_use_id"] for c in trs], ["tu1", "tu2", "tu3"])   # sorrend megmarad
+
     def test_wrap_up_hint(self):
         b = ag.Budget(10, 120)
         b.spent = 8.5
