@@ -257,6 +257,14 @@ body.ai a { color: var(--ai-accent); }
 .fl .x small { display: block; color: var(--ai-muted); }
 .k-goal { color: var(--ai-accent); } .k-tool { color: var(--ai-accent-2); } .k-note { color: var(--ai-text-2); } .k-done { color: var(--ai-ok); }
 .k-deleg { color: var(--ai-ok); }
+.k-dec { color: var(--ai-accent-2); }
+.fl.is-dec { background: linear-gradient(90deg, color-mix(in srgb, var(--ai-accent-2) 10%, transparent), transparent 70%); border-radius: 6px; }
+.fl .dec { display: block; font-family: Inter, ui-sans-serif, sans-serif; font-style: italic; color: var(--ai-text-2); white-space: pre-wrap; }
+.feed.only-dec .fl:not(.is-dec) { display: none; }
+.feed-tools { display: inline-flex; align-items: center; gap: 10px; }
+.fseg { display: inline-flex; border: 1px solid var(--ai-line-strong); border-radius: 8px; overflow: hidden; }
+.fseg button { padding: 3px 10px; border: 0; background: transparent; color: var(--ai-muted); font: 600 11px var(--ai-mono); letter-spacing: .06em; cursor: pointer; }
+.fseg button[aria-pressed="true"] { background: var(--ai-accent-soft); color: var(--ai-accent); }
 .fl .who { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 5px; font-size: 11px; color: var(--ai-ok); border: 1px solid color-mix(in srgb, var(--ai-ok) 45%, transparent); }
 .k-find { color: var(--ai-high); } .k-find.k-critical { color: var(--ai-crit); } .k-stop { color: var(--ai-warn); } .k-ref { color: var(--ai-bad); }
 .cursor { display: inline-block; width: 8px; height: 14px; background: var(--ai-accent); vertical-align: -2px; animation: blink 1s steps(1) infinite; }

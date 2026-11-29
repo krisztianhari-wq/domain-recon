@@ -42,7 +42,8 @@
       new_hosts: "Új hostok", gone_hosts: "Eltűnt hostok", changed: "Változott",
       links_inv: "Leltár a klasszikus nézetben", links_graph: "Kapcsolati gráf", links_rep: "Részletes riport",
       foot: "Csak engedélyezett célpontra · a futás költséggel jár",
-      k: { goal: "CÉL", tool: "ESZKÖZ", note: "AI", find: "LELET", done: "KÉSZ", stop: "STOP", ref: "ELUTASÍTVA", sum: "RIPORT", deleg: "ALAGENS" },
+      k: { goal: "CÉL", tool: "ESZKÖZ", note: "AI", find: "LELET", done: "KÉSZ", stop: "STOP", ref: "ELUTASÍTVA", sum: "RIPORT", deleg: "ALAGENS", dec: "DÖNTÉS" },
+      f_all: "Mind", f_dec: "Döntések", next: "következik",
       lg_sub: "alagens",
       err: "Hiba", seeds_none: "Adj meg legalább egy domaint vagy nyilvános IP-t.",
     },
@@ -78,7 +79,8 @@
       new_hosts: "New hosts", gone_hosts: "Gone hosts", changed: "Changed",
       links_inv: "Inventory in the classic view", links_graph: "Relationship graph", links_rep: "Detailed report",
       foot: "Authorized targets only · runs cost money",
-      k: { goal: "GOAL", tool: "TOOL", note: "AI", find: "FINDING", done: "DONE", stop: "STOP", ref: "REFUSED", sum: "REPORT", deleg: "SUB-AGENT" },
+      k: { goal: "GOAL", tool: "TOOL", note: "AI", find: "FINDING", done: "DONE", stop: "STOP", ref: "REFUSED", sum: "REPORT", deleg: "SUB-AGENT", dec: "DECISION" },
+      f_all: "All", f_dec: "Decisions", next: "next",
       lg_sub: "sub-agent",
       err: "Error", seeds_none: "Give at least one domain or public IP.",
     },
@@ -117,7 +119,8 @@
     set("t_model", t.model); renderModels();
     set("t_privacy", t.privacy); set("t_anon", t.anon); set("t_anon_hint", t.anon_hint); set("t_authz", t.authz);
     set("t_go", t.go); set("t_est", t.est); set("nokey", t.nokey); set("t_runs", t.runs); set("t_foot", t.foot);
-    set("to-list", t.to_list); set("t_graph", t.graph); set("t_feed", t.feed); set("t_report", t.report); set("t_diff", t.diff);
+    set("to-list", t.to_list);
+    document.querySelectorAll("#feedf button").forEach((b) => { b.textContent = b.dataset.f === "decision" ? t.f_dec : t.f_all; }); set("t_graph", t.graph); set("t_feed", t.feed); set("t_report", t.report); set("t_diff", t.diff);
     document.querySelectorAll(".ai-langs button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
     renderHeroChips();
     updateSliders();
@@ -440,6 +443,7 @@
         break;
       }
       case "note": k = t.k.note; cls = "k-note"; x = esc(p.text); break;
+      case "decision": k = t.k.dec; cls = "k-dec"; x = `<span class="dec">${esc(p.text)}</span>${(p.next || []).length ? `<small>→ ${esc(t.next)}: ${esc(p.next.join(", "))}</small>` : ""}`; break;
       case "finding": k = t.k.find; cls = "k-find k-" + esc(p.severity); x = `[${esc(p.severity)}] <b>${esc(p.host)}</b> — ${esc(p.title)}`; break;
       case "refusal": k = t.k.ref; cls = "k-ref"; x = esc(p.category || "refusal"); break;
       case "stop": k = t.k.stop; cls = "k-stop"; x = esc(p.reason); break;
@@ -450,7 +454,7 @@
     const feed = $("#feed");
     setCursor(false);
     if (p.agent && p.agent !== "main" && e.kind !== "delegate") x = `<span class="who">${esc(p.agent)}</span>` + x;
-    feed.insertAdjacentHTML("beforeend", `<div class="fl"><span class="ts">${ts}</span><span class="k ${cls}">${esc(k)}</span><span class="x">${x}</span></div>`);
+    feed.insertAdjacentHTML("beforeend", `<div class="fl${e.kind === "decision" ? " is-dec" : ""}"><span class="ts">${ts}</span><span class="k ${cls}">${esc(k)}</span><span class="x">${x}</span></div>`);
     if (run && run.live) setCursor(true);
     feed.scrollTop = feed.scrollHeight;
   }
@@ -568,7 +572,17 @@
     $("#graph_meta").textContent = t.graph_meta(c("goal"), c("tool_call"), c("finding"));
   }
 
+  function wireFeedFilter() {
+    $("#feedf").addEventListener("click", (ev) => {
+      const b = ev.target.closest("button");
+      if (!b) return;
+      document.querySelectorAll("#feedf button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      $("#feed").classList.toggle("only-dec", b.dataset.f === "decision");
+    });
+  }
+
   function wireRun() {
+    wireFeedFilter();
     $("#to-list").addEventListener("click", () => { location.hash = ""; });
     $("#flow").addEventListener("click", (ev) => {
       const b = ev.target.closest("[data-n]");

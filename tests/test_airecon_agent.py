@@ -166,6 +166,19 @@ class AgentTest(unittest.TestCase):
         trs = [c for c in client.calls[1]["messages"][-1]["content"] if isinstance(c, dict) and c.get("type") == "tool_result"]
         self.assertEqual([c["tool_use_id"] for c in trs], ["tu1", "tu2", "tu3"])   # sorrend megmarad
 
+    def test_thinking_summary_becomes_decision(self):
+        client, run_id, res = self.go([
+            resp([NS(type="thinking", thinking="The seed is an IP, so I start with host details.", signature="x"),
+                  use(1, "host_details", intent="x", goal_id=0, host="8.8.8.8")]),
+            resp([use(2, "finish", reason="done")]),
+            resp([text("S")], stop="end_turn"),
+        ])
+        self.assertEqual(client.calls[0]["thinking"], {"type": "adaptive", "display": "summarized"})
+        dec = [e for e in Store(self.db).events(run_id) if e["kind"] == "decision"]
+        self.assertEqual(len(dec), 1)
+        self.assertIn("start with host details", dec[0]["payload"]["text"])
+        self.assertEqual(dec[0]["payload"]["next"], ["host_details"])
+
     def test_few_strict_tools(self):
         # 2026-11-29: 21 strict eszköznél az API 400-at adott („compiled grammar is too large”)
         self.assertLessEqual(sum(1 for t in ag.ALL_TOOLS if t.get("strict")), 6)
