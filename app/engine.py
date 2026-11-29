@@ -551,7 +551,8 @@ class Engine:
         flags = []
         for p in ports_out:
             if p["port"] in risky:
-                flags.append(f"{risky[p['port']]} ({p['port']}) kitett")
+                flags.append(f"{risky[p['port']]} ({p['port']}) kitett"
+                             + (" – nem válaszol, ellenőrizendő" if p.get("silent") else ""))
         return flags
 
     async def _confirm_takeover(self, client, host: str, d: dict):

@@ -182,4 +182,9 @@ async def fingerprint(host: str, ip: str, port: int, timeout: float = 6.0) -> di
         if banner:
             out["banner"] = banner
     out["rtt_ms"] = round((time.perf_counter() - t0) * 1000)
+    # Létrejött a TCP-kapcsolat, de semmi nem válaszolt (nincs HTTP, TLS, banner): NEM megerősített.
+    # Ilyet okozhat a gépen futó végponti védelem / proxy vagy egy köztes eszköz is (2026-11-29: a VPS-en
+    # nem figyelő 25/8080/9000 nyitottnak látszott), de néhány valódi szolgáltatás is hallgat (pl. Redis).
+    if not (out.get("http") or out.get("tls") or out.get("banner")):
+        out["silent"] = True
     return out

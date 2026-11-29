@@ -36,6 +36,8 @@ def _host_clean(h: dict) -> dict:
     ports = []
     for p in h.get("ports", []):
         rec = {"port": p["port"], "service": p.get("name"), "expected": p.get("expected", False)}
+        if p.get("silent"):
+            rec["silent"] = True
         if p.get("rtt_ms") is not None:
             rec["rtt_ms"] = p["rtt_ms"]
         if p.get("http"):
@@ -519,6 +521,7 @@ _RT = {
    "pq_hybrid":"kvantum-biztos (hibrid ML-KEM)","pq_classical":"klasszikus — HNDL-kockázat","pq_unknown":"ismeretlen",
    "pq_kex":"kulcscsere","pq_cert":"cert","pq_sig":"aláírás",
    "th_port":"Port","th_svc":"Szolgáltatás","th_detail":"Részlet","th_rtt":"RTT","tls_san":"TLS SAN",
+   "p_silent":"nem válaszol – nem megerősített",
    "footer":"sadrobot · domain-recon · csak engedélyezett célpontra",
    "pr_full":"Teljes","pr_cve":"Csak CVE","pr_php":"PHP CVE","pr_apache":"Apache CVE","pr_conf":"Confluence CVE"},
  "en": {"doc":"domain-recon report","title":"Reconnaissance report —","back":"← Back",
@@ -535,6 +538,7 @@ _RT = {
    "pq_hybrid":"quantum-safe (hybrid ML-KEM)","pq_classical":"classical — HNDL risk","pq_unknown":"unknown",
    "pq_kex":"key exchange","pq_cert":"cert","pq_sig":"signature",
    "th_port":"Port","th_svc":"Service","th_detail":"Detail","th_rtt":"RTT","tls_san":"TLS SAN",
+   "p_silent":"no response – unconfirmed",
    "footer":"sadrobot · domain-recon · authorised targets only",
    "pr_full":"Full","pr_cve":"CVE only","pr_php":"PHP CVE","pr_apache":"Apache CVE","pr_conf":"Confluence CVE"},
 }
@@ -683,7 +687,7 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
             if pp.get("banner"):
                 det.append(E(pp["banner"]))
             rows += (f"<tr><td>{pp['port']}</td><td>{E(pp.get('name','?'))}</td>"
-                     f"<td>{' · '.join(str(d) for d in det) or '—'}</td>"
+                     f"<td>{' · '.join(str(d) for d in det) or (t['p_silent'] if pp.get('silent') else '—')}</td>"
                      f"<td>{(str(pp['rtt_ms'])+' ms') if pp.get('rtt_ms') is not None else '—'}</td></tr>")
         out.append(f'<table class="t"><tr><th>{t["th_port"]}</th><th>{t["th_svc"]}</th><th>{t["th_detail"]}</th><th>{t["th_rtt"]}</th></tr>' + rows + "</table>")
     if h.get("tls_sans"):
@@ -926,7 +930,8 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
                         det.append("CN=" + tls["cn"])
                     if pp.get("banner"):
                         det.append(pp["banner"])
-                    rows.append([P(pp["port"]), P(pp.get("name", "?")), P(" · ".join(str(d) for d in det)[:200] or "—"),
+                    rows.append([P(pp["port"]), P(pp.get("name", "?")),
+                                 P(" · ".join(str(d) for d in det)[:200] or (t["p_silent"] if pp.get("silent") else "—")),
                                  P((str(pp["rtt_ms"]) + " ms") if pp.get("rtt_ms") is not None else "—")])
                 pt = Table(rows, colWidths=[14 * mm, 26 * mm, 110 * mm, 20 * mm])
                 pt.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor("#e3e9ee")),

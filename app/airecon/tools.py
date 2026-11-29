@@ -118,7 +118,8 @@ def _row(d: dict) -> dict:
     info = (d.get("ips_info") or [{}])[0] or {}
     return {"host": d["host"], "ips": (d.get("ips") or [])[:3], "asn": info.get("asn"), "org": info.get("org"),
             "alive": bool(d.get("alive")), "scanned": bool(d.get("scanned")),
-            "ports": [p.get("port") for p in d.get("ports") or []],
+            "ports": [p.get("port") for p in d.get("ports") or [] if not p.get("silent")],
+            "silent_ports": [p.get("port") for p in d.get("ports") or [] if p.get("silent")],
             "findings": len(_findings(d)), "depth": Scope.depth(d), "cdn_cloud": _cdn(d)}
 
 

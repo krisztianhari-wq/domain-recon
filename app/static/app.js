@@ -566,8 +566,9 @@ function pqBlock(pq) {
 }
 
 function portChip(p) {
-  const cls = !p.expected ? (p.name && /HTTP|HTTPS/i.test(p.name) ? "web" : "svc") : "exp";
-  return `<span class="port ${cls}" data-tip="${esc(explainPort(p.port, p.name))}">${p.port}${p.name && p.name !== "?" ? " " + esc(p.name) : ""}</span>`;
+  const cls = (!p.expected ? (p.name && /HTTP|HTTPS/i.test(p.name) ? "web" : "svc") : "exp") + (p.silent ? " silent" : "");
+  const tip = explainPort(p.port, p.name) + (p.silent ? " — " + t("p_silent") : "");
+  return `<span class="port ${cls}" data-tip="${esc(tip)}">${p.port}${p.name && p.name !== "?" ? " " + esc(p.name) : ""}</span>`;
 }
 
 function renderHostRow(h) {
@@ -643,7 +644,7 @@ function renderDetail(h) {
         if (tls.cn) det.push(`CN=${esc(tls.cn)}`);
         if (p.banner) det.push(esc(p.banner));
         return `<tr><td class="m" data-tip="${esc(explainPort(p.port, p.name))}">${p.port}</td><td class="m">${esc(p.name || "?")}</td>
-          <td class="m">${det.join(" · ") || "—"}</td><td class="m">${p.rtt_ms != null ? p.rtt_ms + " ms" : "—"}</td></tr>`;
+          <td class="m">${det.join(" · ") || (p.silent ? `<span class="muted">${esc(t("p_silent"))}</span>` : "—")}</td><td class="m">${p.rtt_ms != null ? p.rtt_ms + " ms" : "—"}</td></tr>`;
       }).join("") + "</table></div>";
   }
   // domain-leltár: domainenként külön teljes passzív (aldomén-enumeráció) indítható

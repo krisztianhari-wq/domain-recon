@@ -140,6 +140,7 @@ main h1{margin:0}
 .port.web{background:var(--color-primary-soft);color:var(--color-primary-active)}
 :root[data-theme="dark"] .port.web{color:var(--color-primary)}
 .port.exp{background:var(--color-success-soft);color:var(--color-success-text)}
+.port.silent{background:transparent;color:var(--color-text-muted);border:1px dashed var(--color-border-strong)}
 .detail{padding:var(--space-1) var(--space-4) var(--space-4);display:flex;flex-direction:column;gap:var(--space-3);font-size:13px}
 .detail .kv,.kv{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12.5px;color:var(--color-text-secondary)}
 .detail .kv b,.kv b{color:var(--color-text-primary);font-weight:600}
