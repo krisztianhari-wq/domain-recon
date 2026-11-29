@@ -157,10 +157,39 @@ def _parent(ctx: ToolContext, from_host: str) -> tuple[dict | None, str | None]:
     return (h, None) if h else (None, f"from_host '{from_host}' is not in the inventory")
 
 
+PHASE_DETAIL_CAP = 14000    # a részletes host-sorok karakterkorlátja egy fázis-eredményben (a teljes eredmény < RESULT_CAP)
+
+
 def _phase_result(ctx: ToolContext, hosts: list[str], skipped: list[dict], extra: dict | None = None) -> dict:
+    """Tömör fázis-eredmény: részletes sor csak annak a hostnak, amelynek találata vagy nem-webes nyitott portja van;
+    a csak 80/443-at mutató és a port nélküli hostok név szerint, csoportban. Ha a részletes rész még így is nagy,
+    a többi csak név szerint jön (`more_detailed`) – nincs nyers levágás, az ügynök host_details-szel kérheti le."""
     inv = {h["host"]: h for h in ctx.db.hosts(ctx.scan_id)}
-    res = {"hosts": [{**_row(inv[h]), "finding_list": _findings(inv[h])} for h in hosts if h in inv],
-           "skipped": skipped}
+    detailed, web_only, no_ports, more = [], [], [], []
+    size = 0
+    for name in hosts:
+        h = inv.get(name)
+        if not h:
+            continue
+        row = _row(h)
+        finds = _findings(h)
+        if finds or set(row["ports"]) - {80, 443} or row["silent_ports"]:
+            item = {**row, "finding_list": finds}
+            n = len(json.dumps(item, default=str))
+            if size + n > PHASE_DETAIL_CAP:
+                more.append(name)
+                continue
+            size += n
+            detailed.append(item)
+        elif row["ports"]:
+            web_only.append(name)
+        else:
+            no_ports.append(name)
+    res = {"hosts": detailed, "web_only_80_443": web_only, "no_open_ports": no_ports, "skipped": skipped}
+    if more:
+        res["more_detailed"] = more
+        res["note"] = (f"{len(more)} more hosts have findings or non-web ports; call host_details for them "
+                       "or repeat the check on fewer hosts")
     s = ctx.db.get_scan(ctx.scan_id)
     if s.get("error"):
         res["engine_error"] = s["error"]

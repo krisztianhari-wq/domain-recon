@@ -285,6 +285,7 @@ class Agent:
         ev = self._ev("delegate", {"to": name, "task": args.get("task"), "hosts": len(hosts),
                                    "budget_usd": round(usd, 3), "model": SUBAGENT_MODEL}, parent_ev)
         self.log(f"delegate → {name} ({len(hosts)} hosts, ${usd:.2f}): {args.get('task')}")
+        worker = None
         try:
             async with self.sub_sem:
                 worker = Agent(self.ctx, self.store, self.run_id, self.client, model=SUBAGENT_MODEL,
@@ -294,6 +295,9 @@ class Agent:
         finally:
             for h in hosts:
                 self.claims.pop(h, None)
+            # a ki nem használt alagens-keret visszajár (a 60%-os korlát a ténylegesen elköltöttet számolja)
+            spent = worker.budget.spent if worker else 0.0
+            self.delegated_usd -= max(0.0, usd - spent)
         return {"agent": name, **out}
 
     def _status(self) -> str:

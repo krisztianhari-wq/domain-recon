@@ -92,6 +92,8 @@ class SubAgentTest(unittest.TestCase):
         self.assertGreater(a.budget.spent, 0)
         self.assertAlmostEqual(self.store.get_run("r")["spent_usd"], round(a.budget.spent, 4), places=4)
         self.assertEqual(a.claims, {})
+        # a fel nem használt alagens-keret visszajárt: csak a ténylegesen elköltött marad lefoglalva
+        self.assertLess(a.delegated_usd, 0.2)
         # gráf: delegálás-csomópontok, alattuk az alagens célja
         g = graph.build(self.store, "r")
         dl = [n for n in g["nodes"] if n["kind"] == "delegate"]

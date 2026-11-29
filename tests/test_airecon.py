@@ -1,6 +1,7 @@
 """AI Recon M1: hatókör-szabályok, hostlistás motorfázisok, eszközréteg (nincs hálózat: a hálózati
 függvények csonkolva; dokumentációs IP-k + allow_private, example.* nevek)."""
 import asyncio
+import json
 import os
 import tempfile
 import unittest
@@ -189,7 +190,7 @@ class ToolsTest(unittest.TestCase):
         reasons = {s["target"]: s["reason"] for s in r["skipped"]}
         self.assertIn("not port-scanned", reasons["cdn.example.com"])
         self.assertIn("not in inventory", reasons["ghost.example.com"])
-        self.assertEqual([h["host"] for h in r["hosts"]], ["shop.example.com"])
+        self.assertEqual(r["no_open_ports"], ["shop.example.com"])       # port nélkül: csak név szerint
 
     def test_errors(self):
         self.assertIn("unknown tool", run(tl.run_tool(self.env.ctx, "shell", {}))["error"])
@@ -250,6 +251,34 @@ class DnsProbeTest(unittest.TestCase):
         k = rn._kickoff(["example.org", "app.example.org"], ["app.example.org"], 3)
         self.assertIn("Not resolvable", k)
         self.assertIn("example.org", k.split("Not resolvable")[1])
+
+
+class PhaseResultTest(unittest.TestCase):
+    def setUp(self):
+        self.env = _Env()
+
+    def tearDown(self):
+        self.env.close()
+
+    def test_compact_groups_and_no_raw_cut(self):
+        db = self.env.db
+        names = []
+        for i in range(60):
+            n = f"h{i}.example.com"
+            names.append(n)
+            data = {"ips": [f"192.0.2.{i + 1}"], "alive": True, "ips_info": [{"ip": f"192.0.2.{i + 1}", "asn": "64500", "org": "X"}]}
+            if i < 40:
+                data["ports"] = [{"port": 443}]                                   # csak web
+            else:
+                data["ports"] = [{"port": 22, "banner": "SSH"}, {"port": 443}]
+                data["vuln"] = [{"id": f"v{j}", "severity": "medium", "title": "t" * 120} for j in range(6)]
+            db.upsert_host("s1", n, data)
+        r = tl._phase_result(self.env.ctx, names, [])
+        self.assertEqual(len(r["web_only_80_443"]), 40)
+        self.assertEqual(len(r["hosts"]) + len(r.get("more_detailed", [])), 20)
+        self.assertLess(len(json.dumps(r)), 20000)                                 # befér az ügynök korlátjába
+        if r.get("more_detailed"):
+            self.assertIn("host_details", r["note"])
 
 
 if __name__ == "__main__":
