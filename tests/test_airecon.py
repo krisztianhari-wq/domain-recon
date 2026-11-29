@@ -192,6 +192,38 @@ class ToolsTest(unittest.TestCase):
         self.assertIn("missing", run(tl.run_tool(self.env.ctx, "inventory", {"intent": "x"}))["error"])
         self.assertIn("not in the inventory", self.tool("host_details", host="nope.example.com")["error"])
 
+class DnsProbeTest(unittest.TestCase):
+    def setUp(self):
+        self.env = _Env()
+
+    def tearDown(self):
+        self.env.close()
+
+    def test_probe_filters_wildcard_and_adds(self):
+        async def resolve(self_, host):
+            ip = {"app.example.org": "192.0.2.77", "www.example.org": "192.0.2.99"}.get(host)
+            return {"ips": [ip], "public_ips": [], "cname": None, "v4": [ip], "v6": [], "ips_info": []} if ip else None
+
+        async def wc(base):
+            return {"192.0.2.99"}                     # a www a wildcard-IP-re old fel → kimarad
+
+        async def none(*a, **k):
+            return None
+        with mock.patch.object(eng.Engine, "_resolve", resolve), mock.patch.object(eng.enrich, "detect_wildcard", wc), \
+                mock.patch.object(eng.enrich, "reverse_dns", none), mock.patch.object(eng.enrich, "asn_lookup", none):
+            r = run(tl.run_tool(self.env.ctx, "dns_probe", {"intent": "t", "goal_id": 0, "domains": ["example.org"],
+                                                            "from_host": ""}))
+        res = r["results"][0]
+        self.assertTrue(res["wildcard"])
+        self.assertEqual(res["added"], ["app.example.org"])
+        self.assertEqual(self.env.ctx.host("app.example.org")["ai_depth"], 1)
+
+    def test_kickoff_mentions_unresolved_seed(self):
+        from app.airecon import run as rn
+        k = rn._kickoff(["example.org", "app.example.org"], ["app.example.org"], 3)
+        self.assertIn("Not resolvable", k)
+        self.assertIn("example.org", k.split("Not resolvable")[1])
+
 
 if __name__ == "__main__":
     unittest.main()

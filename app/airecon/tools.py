@@ -69,6 +69,12 @@ TOOLS = [
      "description": "Passive subdomain discovery (certificate transparency + passive sources, wildcard check) for "
                     "the given domains; new hosts are resolved, enriched and added to the inventory.",
      "input_schema": _schema({"domains": {"type": "array", "items": {"type": "string"}}, "from_host": _FROM})},
+    {"name": "dns_probe", "strict": True,
+     "description": "Resolve ~130 common subdomain names (www, api, app, admin, dev, staging, vpn, mail, ...) under the "
+                    "given domains. Use it when certificate-transparency discovery finds little, e.g. because the "
+                    "domain only uses a wildcard certificate. Wildcard DNS answers are filtered out; found hosts "
+                    "are added to the inventory. DNS queries only.",
+     "input_schema": _schema({"domains": {"type": "array", "items": {"type": "string"}}, "from_host": _FROM})},
     {"name": "org_ip_lookup", "strict": True,
      "description": "Look up registered and BGP-announced IP ranges for a company name, ASN (AS1234) or domain "
                     "(RIPE, ARIN, RIPEstat, PeeringDB). Read-only: nothing is added to the inventory.",
@@ -203,6 +209,25 @@ async def _discover(ctx, a):
     return {"domains": doms, "added": len(new), "new_hosts": sorted(new)[:100], "depth": depth}
 
 
+async def _dns_probe(ctx, a):
+    parent, err = _parent(ctx, a["from_host"])
+    if err:
+        return {"error": err}
+    ok, why = ctx.scope.may_expand(parent)
+    if not ok:
+        return {"error": why}
+    depth = ctx.scope.child_depth(parent)
+    out = []
+    for d in a["domains"][:5]:
+        n = normalize_target(d)
+        if not n or n[0] != "host":
+            out.append({"domain": d, "error": "invalid domain"})
+            continue
+        r = await ctx.engine().probe_names(n[1], {"ai_depth": depth, "found_by": a["from_host"] or "seed"})
+        out.append({"domain": n[1], **r})
+    return {"results": out, "depth": depth}
+
+
 async def _org_ip(ctx, a):
     r = await orgip.discover(a["query"])
     pref = r.get("prefixes") or []
@@ -277,7 +302,7 @@ async def _svc(ctx, a):
 
 
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
-             "org_ip_lookup": _org_ip, "add_targets": _add_targets, "port_scan": _port_scan,
+             "dns_probe": _dns_probe, "org_ip_lookup": _org_ip, "add_targets": _add_targets, "port_scan": _port_scan,
              "cve_check": _cve, "exposed_tools": _svc}
 
 

@@ -129,7 +129,7 @@
     const t = T();
     $("#herochips").innerHTML =
       `<span class="chip">${t.chip_model} <b>claude-opus-5-5</b></span>` +
-      `<span class="chip">12 <b>${t.chip_tools}</b></span>` +
+      `<span class="chip">13 <b>${t.chip_tools}</b></span>` +
       `<span class="chip"><b>⛨</b> ${t.chip_scope}</span>`;
   }
   function updateSliders() {

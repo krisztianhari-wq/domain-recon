@@ -298,6 +298,26 @@ class Engine:
         await self._enrich(resolved)
         return resolved
 
+    async def probe_names(self, base: str, extra: dict | None = None) -> dict:
+        """Gyakori aldomén-nevek (COMMON_PREFIXES) feloldása egy domain alatt – akkor hasznos, ha a CT-napló
+        csak wildcard tanúsítványt mutat. A wildcard-IP-re feloldó neveket kihagyja; a találatok a leltárba
+        kerülnek (`add_hosts`). Csak DNS-lekérdezés. -> {"wildcard": bool, "added": [...], "tried": n}"""
+        wildcard = await enrich.detect_wildcard(base)
+        sem = asyncio.Semaphore(32)
+        found: list[str] = []
+
+        async def one(pfx: str):
+            h = f"{pfx}.{base}"
+            async with sem:
+                self._check()
+                info = await self._resolve(h)
+            if info and info["ips"] and not set(info["ips"]).issubset(wildcard):
+                found.append(h)
+
+        await asyncio.gather(*(one(p) for p in COMMON_PREFIXES))
+        res = await self.add_hosts(sorted(found), [], extra=extra) if found else {"added": [], "skipped": []}
+        return {"wildcard": bool(wildcard), "added": res["added"], "tried": len(COMMON_PREFIXES)}
+
     async def add_hosts(self, hosts: list[str], ips: list[str] = (), extra: dict | None = None) -> dict:
         """Új célok közvetlen felvétele a leltárba (AI Recon): a hostnevek feloldása, az IP-k ip-hostként,
         PTR + ASN gazdagítás. Ami már bent van, kimarad. Cap: RECON_MAX_HOSTS. Nem dob kifelé (Cancelled-en kívül).

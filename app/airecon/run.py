@@ -49,7 +49,10 @@ def default_anon(domains: list[str]) -> bool:
 
 
 def _kickoff(seeds: list[str], added: list[str], max_depth: int) -> str:
-    return (f"Seeds: {', '.join(seeds)}. They are in the inventory at depth 0 ({len(added)} added).\n"
+    missing = [s for s in seeds if s not in added]
+    note = (f" Not resolvable (no A/AAAA record), so not in the inventory: {', '.join(missing)} – their subdomains "
+            f"may still exist." if missing else "")
+    return (f"Seeds: {', '.join(seeds)}. Resolvable seeds are in the inventory at depth 0 ({len(added)} added).{note}\n"
             f"Expansion depth limit: {max_depth}. Map the external attack surface: discover related hosts, "
             f"scan and check them, follow the leads, and record conclusions. Start now.")
 
