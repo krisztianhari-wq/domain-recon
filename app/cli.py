@@ -85,9 +85,30 @@ async def _airecon(args):
         print(f"[{(_t.time() - t0) / 60:5.1f}m] {line}", flush=True)
     run_id, res = await start(db, args.seeds, budget_usd=args.budget, minutes=args.minutes, model=args.model,
                               effort=args.effort, max_depth=args.max_depth,
-                              allow_full=args.allow_full, log=log)
+                              allow_full=args.allow_full, anon=args.anon, log=log)
     print(f"\nrun {run_id}: {res['status']} ({res['reason']}), ${res['spent_usd']:.2f}, critical: {res['critical']}\n")
     print(res["summary"])
+    print(f"\n(graph: python -m app.cli airecon-show {run_id} --graph)")
+
+
+def _airecon_show(args):
+    import os
+
+    from .airecon import graph
+    from .airecon.store import Store
+    from .db import DB
+    data = os.getenv("RECON_DATA", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"))
+    st = Store(DB(os.path.join(data, "recon.db")))
+    run = st.get_run(args.run_id)
+    if not run:
+        sys.exit(f"no such run: {args.run_id}")
+    if args.graph:
+        out = graph.build(st, args.run_id)
+    elif args.events:
+        out = st.events(args.run_id)
+    else:
+        out = {k: run[k] for k in ("id", "seeds", "status", "model", "spent_usd", "critical", "prev_run", "diff", "opts")}
+    print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
 
 
 def main():
@@ -113,7 +134,19 @@ def main():
     a.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
     a.add_argument("--max-depth", type=int, default=3)
     a.add_argument("--allow-full", action="store_true", help="a teljes (1-65535) portscan engedélyezése (lassú)")
+    an = a.add_mutually_exclusive_group()
+    an.add_argument("--anon", dest="anon", action="store_true", default=None,
+                    help="anonimizálás az LLM felé (alap, kivéve a RECON_OWN_DOMAINS-ben felsorolt saját domaineket)")
+    an.add_argument("--no-anon", dest="anon", action="store_false", help="anonimizálás kikapcsolása")
+    sh = sub.add_parser("airecon-show", help="AI Recon futás: adatok, diff, gráf vagy eseménynapló (JSON)")
+    sh.add_argument("run_id")
+    g = sh.add_mutually_exclusive_group()
+    g.add_argument("--graph", action="store_true")
+    g.add_argument("--events", action="store_true")
     args = ap.parse_args()
+    if args.cmd == "airecon-show":
+        _airecon_show(args)
+        return
     asyncio.run(_airecon(args) if args.cmd == "airecon" else _run(args))
 
 

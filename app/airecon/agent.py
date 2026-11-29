@@ -15,7 +15,9 @@ import asyncio
 import json
 import time
 
+from app.airecon import diff as rdiff
 from app.airecon import tools as rtools
+from app.airecon.anon import Anonymizer
 from app.airecon.store import Store
 
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -127,8 +129,10 @@ class Budget:
 
 class Agent:
     def __init__(self, ctx: rtools.ToolContext, store: Store, run_id: str, client, *, model: str = DEFAULT_MODEL,
-                 budget_usd: float = 10.0, minutes: float = 120, effort: str = "medium", log=None):
+                 budget_usd: float = 10.0, minutes: float = 120, effort: str = "medium", log=None,
+                 anon: Anonymizer | None = None):
         self.ctx, self.store, self.run_id, self.client = ctx, store, run_id, client
+        self.anon = anon or Anonymizer([], enabled=False)
         self.model, self.effort = model, effort
         self.budget = Budget(budget_usd, minutes)
         self.log = log or (lambda line: None)
@@ -151,6 +155,7 @@ class Agent:
 
     # ----------------------------- eszközök -----------------------------
     async def _exec(self, name: str, args: dict) -> dict:
+        args = self.anon.back_obj(args)          # helyőrzők → valódi értékek (anonimizált módban)
         gid = args.get("goal_id", args.get("parent_goal_id", 0))
         parent = self.goals.get(gid, {}).get("event")
         if name == "add_goal":
@@ -226,7 +231,7 @@ class Agent:
     # ----------------------------- fő ciklus -----------------------------
     async def run(self, kickoff: str) -> dict:
         self._goal("Map the external attack surface of the seeds", None)
-        messages: list = [{"role": "user", "content": kickoff + "\n\n" + self._status()}]
+        messages: list = [{"role": "user", "content": self.anon.out(kickoff) + "\n\n" + self._status()}]
         status, reason, nudges = "done", "", 0
         try:
             for _turn in range(MAX_TURNS):
@@ -255,7 +260,7 @@ class Agent:
                 messages.append({"role": "assistant", "content": resp.content})
                 for b in resp.content:
                     if b.type == "text" and b.text.strip():
-                        self._ev("note", {"text": b.text.strip()[:2000]}, self.goals[0]["event"])
+                        self._ev("note", {"text": self.anon.back(b.text.strip())[:2000]}, self.goals[0]["event"])
                 uses = [b for b in resp.content if b.type == "tool_use"]
                 if not uses:
                     nudges += 1
@@ -268,7 +273,7 @@ class Agent:
                 results = []
                 for u in uses:
                     res = await self._exec(u.name, dict(u.input))
-                    txt = json.dumps(res, ensure_ascii=False, default=str)
+                    txt = self.anon.out(json.dumps(res, ensure_ascii=False, default=str))
                     if len(txt) > RESULT_CAP:
                         txt = txt[:RESULT_CAP] + ' …[truncated: narrow the request]'
                     results.append({"type": "tool_result", "tool_use_id": u.id, "content": txt,
@@ -279,7 +284,11 @@ class Agent:
             if not self.finished:
                 self._ev("stop", {"by": "harness", "reason": reason})
                 self.log(f"stop: {reason}")
-            summary = await self._summary(messages)
+            snap = rdiff.snapshot(self.ctx.db, self.ctx.scan_id)
+            prev = self.store.previous_run(self.run_id)
+            changes = rdiff.diff(prev["snapshot"], snap) if prev else None
+            self.store.update_run(self.run_id, snapshot=snap, diff=changes, prev_run=prev["id"] if prev else None)
+            summary = await self._summary(messages, changes, prev)
         except Exception as e:  # noqa: BLE001
             self._ev("stop", {"by": "error", "reason": f"{e.__class__.__name__}: {e}"[:300]})
             self.store.update_run(self.run_id, status="error", error=f"{e.__class__.__name__}: {e}"[:300],
@@ -291,12 +300,18 @@ class Agent:
         return {"status": status, "reason": reason, "spent_usd": round(self.budget.spent, 4), "critical": crit,
                 "summary": summary}
 
-    async def _summary(self, messages: list) -> str:
-        messages.append({"role": "user", "content": SUMMARY_PROMPT})
+    async def _summary(self, messages: list, changes: dict | None = None, prev: dict | None = None) -> str:
+        if changes is None:
+            extra = "This is the first run for these seeds: say so in Coverage."
+        else:
+            when = time.strftime("%Y-%m-%d", time.gmtime(prev["started"]))
+            extra = ("Add a section 'Changes since the previous run' (" + when + ") from this data; if it is empty, "
+                     "say nothing changed: " + json.dumps(changes, ensure_ascii=False))
+        messages.append({"role": "user", "content": SUMMARY_PROMPT + "\n\n" + self.anon.out(extra)})
         resp = await self._call(messages, tool_choice={"type": "none"})
         if resp.stop_reason == "refusal":
             text = "_The summary request was declined by a safety classifier; see the event log._"
         else:
-            text = "\n".join(b.text for b in resp.content if b.type == "text").strip()
+            text = self.anon.back("\n".join(b.text for b in resp.content if b.type == "text").strip())
         self._ev("summary", {"text": text})
         return text

@@ -8,6 +8,7 @@ import secrets
 import time
 
 from app.airecon.agent import DEFAULT_MODEL, Agent
+from app.airecon.anon import Anonymizer
 from app.airecon.scope import DEFAULT_MAX_DEPTH, Scope, normalize_target
 from app.airecon.store import Store
 from app.airecon.tools import ToolContext
@@ -31,6 +32,12 @@ def _load_key_file() -> None:
             pass
 
 
+def default_anon(domains: list[str]) -> bool:
+    """Alapból anonimizál, kivéve ha minden seed a saját domainek közt van (RECON_OWN_DOMAINS, vesszővel)."""
+    own = {d.strip().lower() for d in os.environ.get("RECON_OWN_DOMAINS", "").split(",") if d.strip()}
+    return not (domains and all(any(d == o or d.endswith("." + o) for o in own) for d in domains))
+
+
 def _kickoff(seeds: list[str], added: list[str], max_depth: int) -> str:
     return (f"Seeds: {', '.join(seeds)}. They are in the inventory at depth 0 ({len(added)} added).\n"
             f"Expansion depth limit: {max_depth}. Map the external attack surface: discover related hosts, "
@@ -39,25 +46,27 @@ def _kickoff(seeds: list[str], added: list[str], max_depth: int) -> str:
 
 async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: float = 120,
                 model: str = DEFAULT_MODEL, effort: str = "medium", max_depth: int = DEFAULT_MAX_DEPTH,
-                allow_full: bool = False, client=None, log=None) -> tuple[str, dict]:
+                allow_full: bool = False, anon: bool | None = None, client=None, log=None) -> tuple[str, dict]:
     norm = [n for n in (normalize_target(s) for s in seeds) if n]
     if not norm:
         raise ValueError("no valid seed (domain or IP)")
     domains = [v for k, v in norm if k == "host"]
     ips = [v for k, v in norm if k == "ip"]
     run_id = "ai-" + secrets.token_hex(5)
+    use_anon = default_anon(domains) if anon is None else anon
     opts = {"target_kind": "hostlist", "target_hosts": domains, "target_ips": ips, "ai": True}
     db.create_scan(run_id, (domains or ips)[0], opts)
     store = Store(db)
     store.create_run(run_id, run_id, [v for _, v in norm], model, budget_usd,
-                     {"minutes": minutes, "effort": effort, "max_depth": max_depth, "allow_full": allow_full}, AUTH_TEXT)
+                     {"minutes": minutes, "effort": effort, "max_depth": max_depth, "allow_full": allow_full,
+                      "anon": use_anon}, AUTH_TEXT)
     ctx = ToolContext(db, run_id, Scope([v for _, v in norm], max_depth), {"allow_full": allow_full})
     if client is None:
         import anthropic                       # a klasszikus recon nem igényli az SDK-t
         _load_key_file()
         client = anthropic.AsyncAnthropic()
     agent = Agent(ctx, store, run_id, client, model=model, budget_usd=budget_usd, minutes=minutes,
-                  effort=effort, log=log)
+                  effort=effort, log=log, anon=Anonymizer([v for _, v in norm], enabled=use_anon))
     try:
         seeded = await ctx.engine().add_hosts(domains, ips, extra={"ai_depth": 0, "found_by": "seed"})
         db.set_status(run_id, "done")

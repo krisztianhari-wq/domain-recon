@@ -25,7 +25,10 @@ CREATE TABLE IF NOT EXISTS ai_runs(
   started       INTEGER NOT NULL,
   finished      INTEGER,
   summary       TEXT,                -- angol vezetői összefoglaló (Markdown)
-  error         TEXT
+  error         TEXT,
+  snapshot      TEXT,                -- JSON: hostonként él-e, megerősített portok, találatok (diffhez)
+  diff          TEXT,                -- JSON: eltérés az előző futáshoz (ugyanazok a seedek)
+  prev_run      TEXT                 -- az összevetett előző futás id-je
 );
 CREATE TABLE IF NOT EXISTS ai_events(
   id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -38,13 +41,19 @@ CREATE TABLE IF NOT EXISTS ai_events(
 CREATE INDEX IF NOT EXISTS ai_events_run ON ai_events(run_id, id);
 """
 
-_RUN_FIELDS = {"status", "spent_usd", "tokens", "critical", "finished", "summary", "error"}
+_RUN_FIELDS = {"status", "spent_usd", "tokens", "critical", "finished", "summary", "error", "snapshot", "diff", "prev_run"}
+_JSON_FIELDS = ("tokens", "snapshot", "diff")
+_ADDED_COLS = {"snapshot": "TEXT", "diff": "TEXT", "prev_run": "TEXT"}   # régi adatbázis pótlása
 
 
 class Store:
     def __init__(self, db):
         self.cx = db._cx
         self.cx.executescript(SCHEMA)
+        have = {r[1] for r in self.cx.execute("PRAGMA table_info(ai_runs)")}
+        for col, typ in _ADDED_COLS.items():
+            if col not in have:
+                self.cx.execute(f"ALTER TABLE ai_runs ADD COLUMN {col} {typ}")   # nosec B608 – fix nevek
         self.cx.commit()
 
     def create_run(self, run_id: str, scan_id: str, seeds: list[str], model: str, budget_usd: float,
@@ -60,8 +69,9 @@ class Store:
         bad = set(fields) - _RUN_FIELDS
         if bad:
             raise ValueError(f"unknown ai_runs fields: {bad}")
-        if "tokens" in fields:
-            fields["tokens"] = json.dumps(fields["tokens"])
+        for k in _JSON_FIELDS:
+            if k in fields:
+                fields[k] = json.dumps(fields[k])
         cols = ", ".join(f"{k}=?" for k in fields)
         self.cx.execute(f"UPDATE ai_runs SET {cols} WHERE id=?", (*fields.values(), run_id))  # nosec B608 – fix oszlopnevek
         self.cx.commit()
@@ -71,9 +81,22 @@ class Store:
         if not r:
             return None
         d = dict(r)
-        for k in ("seeds", "opts", "tokens"):
+        for k in ("seeds", "opts", *_JSON_FIELDS):
             d[k] = json.loads(d[k]) if d.get(k) else None
         return d
+
+    def previous_run(self, run_id: str) -> dict | None:
+        """A legutóbbi korábbi, pillanatképpel lezárt futás ugyanazokra a seedekre (sorrendtől függetlenül)."""
+        cur = self.get_run(run_id)
+        if not cur:
+            return None
+        rows = self.cx.execute("SELECT id FROM ai_runs WHERE id<>? AND started<=? AND snapshot IS NOT NULL "
+                               "AND status IN ('done','partial') ORDER BY started DESC", (run_id, cur["started"]))
+        for (rid,) in rows.fetchall():
+            r = self.get_run(rid)
+            if sorted(r["seeds"]) == sorted(cur["seeds"]):
+                return r
+        return None
 
     def event(self, run_id: str, kind: str, payload: dict, parent: int | None = None) -> int:
         cur = self.cx.execute("INSERT INTO ai_events(run_id,ts,kind,parent,payload) VALUES(?,?,?,?,?)",

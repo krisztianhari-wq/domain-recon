@@ -130,10 +130,10 @@ SEO-fázis nincs az eszközök között (nem biztonsági, és sok kérés).
 2. **M2 – ügynök CLI-ből – kód kész (2026-11-29), éles mérés hátravan:** `python -m app.cli airecon <seed> --budget 10 --minutes 120`, költségmérő,
    leállás, elutasítás-kezelés, napló. Kipróbálás saját célpontokon (sadrobot.eu, labor). Itt mérjük ki az
    elutasítási arányt és a valódi költséget.
-3. **M3 – gráf, összefoglaló, diff, anonimizálás.**
+3. **M3 – gráf, összefoglaló, diff, anonimizálás – KÉSZ (2026-11-29).** Értesítés: csak a felületen.
 4. **M4 – felület** (AI Recon menüpont, modern-dizájn).
 5. **M5 – sadrobot:** kulcs Docker secretként (`read -s`-es setup-szkript), telepítés, ellenőrzés.
 
 ## 6. Nyitott kérdések
 
-- Az értesítés csatornája: push (a böngészőben), e-mail vagy ntfy/Telegram?
+- (eldöntve 2026-11-29) Értesítés: csak a felületen, külső csatorna nincs.
