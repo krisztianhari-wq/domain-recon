@@ -13,6 +13,7 @@ import re
 from fastapi import APIRouter, HTTPException, Request
 
 from app.airecon import graph as rgraph
+from app.airecon.agent import ALL_TOOLS
 from app.airecon import run as rrun
 from app.airecon.scope import normalize_target
 from app.airecon.store import Store
@@ -50,7 +51,7 @@ def make_router(db) -> APIRouter:
     @r.get("/status")
     async def status():
         return {"available": rrun.key_available(), "running": _live(), "max_runs": MAX_RUNS, "limits": LIMITS,
-                "models": MODELS}
+                "models": MODELS, "tools": len(ALL_TOOLS)}
 
     @r.post("/run")
     async def start_run(request: Request):

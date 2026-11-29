@@ -27,6 +27,7 @@ import time
 import httpx
 
 from . import enrich
+from . import extdisc
 from . import fingerprint as fp
 from . import netchecks as nc
 from . import cveintel
@@ -712,6 +713,31 @@ class Engine:
             if fs:
                 self.db.update_host_fields(self.id, host, {field: fs})
 
+    EXT_KINDS = ("cloud", "code", "related")
+
+    async def run_ext(self, kind: str, keywords: list[str] | None = None, domain: str | None = None) -> dict | None:
+        """Bővített felderítés: cloud (felhő-tárhelyek) / code (GitHub-kódkeresés) / related (kapcsolódó domainek).
+        Az eredmény a scans.ext[kind]-be kerül; a függvény vissza is adja (az AI Recon eszközeinek)."""
+        base = extdisc._base(domain or self.domain)
+        brand = base.split(".")[0]
+        self.db.set_ext(self.id, kind, {"status": "running", "started": int(time.time())})
+        try:
+            if kind == "cloud":
+                kws = [brand] + [k for k in (keywords or []) if k and k.lower() != brand]
+                res = await extdisc.cloud_buckets(kws[:5])
+            elif kind == "code":
+                res = await extdisc.code_search(base, brand)
+            elif kind == "related":
+                res = await extdisc.related_domains(base, self.db.hosts(self.id))
+            else:
+                raise ValueError(f"unknown kind {kind}")
+            st = "error" if "error" in res else "done"
+            self.db.set_ext(self.id, kind, {"status": st, "finished": int(time.time()), **({"error": res["error"]} if st == "error" else {"result": res})})
+            return res
+        except Exception as e:  # noqa: BLE001
+            self.db.set_ext(self.id, kind, {"status": "error", "error": f"{e.__class__.__name__}: {e}"[:200]})
+            return {"error": f"{e.__class__.__name__}: {e}"[:200]}
+
     async def run_lookalike(self, base: str | None = None):
         """Megtévesztő domainek (csak DNS) a scan domainjére → scans.lookalike."""
         base = (base or self.domain).lower()
@@ -903,6 +929,13 @@ def start_subdomains(db, scan_id: str) -> Engine:
     s = db.get_scan(scan_id)
     eng = Engine(db, scan_id, s["domain"], s.get("opts") or {})
     asyncio.create_task(eng.run_subdomains())
+    return eng
+
+
+def start_ext(db, scan_id: str, kind: str, keywords: list[str] | None = None) -> Engine:
+    s = db.get_scan(scan_id)
+    eng = Engine(db, scan_id, s["domain"], s.get("opts") or {})
+    asyncio.create_task(eng.run_ext(kind, keywords))
     return eng
 
 

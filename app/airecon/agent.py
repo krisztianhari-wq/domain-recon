@@ -110,6 +110,9 @@ How you work
   rank risks with them. IP records may include passive Shodan InternetDB data (idb: ports, CPEs, CVEs) – treat it as
   third-party, possibly stale data and confirm with your own checks. Hosts with the same favicon hash likely run the
   same application. Run lookalike_domains once per organization domain for the brand-risk section.
+- Broader discovery: related_domains (other domains on the org's own name servers / certificates), code_search
+  (public GitHub code mentioning the domain: new hostnames, leaked secrets – masked) and cloud_buckets (storage named
+  after the org). Treat their results as leads: confirm a related domain before scanning it, never test a credential.
 - Good leads: subdomains, other servers in OpenAPI specs, hosts in source maps, TLS SANs, admin / dev / staging names,
   exposed tools, outdated versions, the organization's IP ranges (org_ip_lookup, then add_targets).
 - Use record_finding for conclusions that connect facts (an attack path, a chain of exposures); the tools already

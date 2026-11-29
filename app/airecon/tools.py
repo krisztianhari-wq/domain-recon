@@ -80,6 +80,20 @@ TOOLS = [
                     "with DNS only. These domains belong to third parties: report them as brand / phishing risk, never "
                     "scan or add them to the inventory.",
      "input_schema": _schema({"domain": {"type": "string"}})},
+    {"name": "cloud_buckets", "strict": True,
+     "description": "Check public cloud storage names derived from the organization (AWS S3, Google Cloud Storage, Azure Blob): "
+                    "exists / private / publicly listable. The seed domain's name is always used; add other names such as the "
+                    "company or product name. No object is downloaded. A name match does not prove ownership.",
+     "input_schema": _schema({"keywords": {"type": "array", "items": {"type": "string"}}})},
+    {"name": "code_search", "strict": True,
+     "description": "Search public code on GitHub for the domain: repositories that mention it, hostnames found there "
+                    "(leads for discover/add_targets) and masked secret patterns. Never test a found credential.",
+     "input_schema": _schema({"domain": {"type": "string"}})},
+    {"name": "related_domains", "strict": True,
+     "description": "Find domains likely related to the organization: other domains on its own name servers, domains "
+                    "sharing its certificates, and other domains in the inventory's TLS certificates. Related is not "
+                    "owned: check (e.g. discover_subdomains, whois-like naming) before treating one as in scope.",
+     "input_schema": _schema({"domain": {"type": "string"}})},
     {"name": "org_ip_lookup", "strict": True,
      "description": "Look up registered and BGP-announced IP ranges for a company name, ASN (AS1234) or domain "
                     "(RIPE, ARIN, RIPEstat, PeeringDB). Read-only: nothing is added to the inventory.",
@@ -277,6 +291,24 @@ async def _lookalike(ctx, a):
             "registered": res["registered"][:40]}
 
 
+async def _ext(ctx, kind, a):
+    dom = None
+    if a.get("domain"):
+        n = normalize_target(a["domain"])
+        if not n or n[0] != "host":
+            return {"error": "invalid domain"}
+        dom = n[1]
+    res = await ctx.engine().run_ext(kind, a.get("keywords"), dom)
+    if not res or "error" in res:
+        return {"error": (res or {}).get("error", "failed")}
+    if kind == "cloud":
+        return {**res, "found": res["found"][:40]}
+    if kind == "code":
+        return {**{k: res[k] for k in ("domain", "total_count", "note")}, "hosts_found": res["hosts_found"][:80],
+                "items": [{k: i[k] for k in ("repo", "path", "own_org", "hosts", "secrets")} for i in res["items"][:25]]}
+    return {**res, "candidates": res["candidates"][:120]}
+
+
 async def _org_ip(ctx, a):
     r = await orgip.discover(a["query"])
     pref = r.get("prefixes") or []
@@ -354,7 +386,9 @@ async def _svc(ctx, a):
 
 
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
-             "dns_probe": _dns_probe, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip, "add_targets": _add_targets, "port_scan": _port_scan,
+             "dns_probe": _dns_probe, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
+             "cloud_buckets": lambda c, a: _ext(c, "cloud", a), "code_search": lambda c, a: _ext(c, "code", a),
+             "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
              "cve_check": _cve, "exposed_tools": _svc}
 
 

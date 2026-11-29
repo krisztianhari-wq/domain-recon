@@ -90,7 +90,7 @@ class DB:
             "seo_status": "TEXT DEFAULT 'none'", "seo_stage": "TEXT",
             "seo_done": "INTEGER DEFAULT 0", "seo_total": "INTEGER DEFAULT 0", "seo": "TEXT",
             "lk_status": "TEXT DEFAULT 'none'", "lk_done": "INTEGER DEFAULT 0", "lk_total": "INTEGER DEFAULT 0",
-            "lookalike": "TEXT",
+            "lookalike": "TEXT", "ext": "TEXT",
         }
         for col, decl in add.items():
             if col not in have:
@@ -159,6 +159,14 @@ class DB:
                          (stage, done, total, scan_id))
         self._cx.commit()
 
+    def set_ext(self, scan_id: str, kind: str, data: dict) -> None:
+        """Bővített felderítés (cloud / code / related) eredménye fajtánként: {kind: {status, result|error, ...}}."""
+        r = self._cx.execute("SELECT ext FROM scans WHERE id=?", (scan_id,)).fetchone()
+        ext = json.loads(r["ext"]) if r and r["ext"] else {}
+        ext[kind] = data
+        self._cx.execute("UPDATE scans SET ext=? WHERE id=?", (json.dumps(ext), scan_id))
+        self._cx.commit()
+
     def set_lookalike(self, scan_id: str, data: dict | None, status: str, done: int = 0, total: int = 0) -> None:
         self._cx.execute("UPDATE scans SET lookalike=COALESCE(?, lookalike), lk_status=?, lk_done=?, lk_total=? WHERE id=?",
                          (json.dumps(data) if data is not None else None, status, done, total, scan_id))
@@ -191,6 +199,7 @@ class DB:
         d["wildcard"] = json.loads(d["wildcard"]) if d.get("wildcard") else []
         d["seo"] = json.loads(d["seo"]) if d.get("seo") else None
         d["lookalike"] = json.loads(d["lookalike"]) if d.get("lookalike") else None
+        d["ext"] = json.loads(d["ext"]) if d.get("ext") else {}
         return d
 
     def recent_scans(self, limit: int = 40) -> list[dict]:

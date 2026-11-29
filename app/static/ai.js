@@ -144,7 +144,7 @@
     const t = T();
     $("#herochips").innerHTML =
       `<span class="chip">${t.chip_model} <b>${esc((status.models || []).map((m) => m.label).join(" / ") || "Opus 5.5")}</b></span>` +
-      `<span class="chip">14 <b>${t.chip_tools}</b></span>` +
+      `<span class="chip">${status.tools || "—"} <b>${t.chip_tools}</b></span>` +
       `<span class="chip"><b>⛨</b> ${t.chip_scope}</span>`;
   }
   let model = null;
@@ -520,16 +520,20 @@
       if (kv.total) return `${kv.total} host`;
       return "";
     };
+    // eszköz → (kategória, ikon): felderítés / szkennelés / ellenőrzés / intel / leltár
+    const TOOLS = {
+      discover_subdomains: ["disc", "⌖"], dns_probe: ["disc", "⌁"], add_targets: ["disc", "+"], org_ip_lookup: ["disc", "⌗"],
+      related_domains: ["intel", "⇄"], code_search: ["intel", "‹›"], cloud_buckets: ["intel", "☁"], lookalike_domains: ["intel", "≈"],
+      port_scan: ["scan", "◎"], cve_check: ["check", "⚠"], exposed_tools: ["check", "◈"],
+      inventory: ["info", "☰"], host_details: ["info", "ⓘ"],
+    };
     const chip = (n) => {
-      if (n.kind === "tool_call") {
-        const tool = String(n.label).split(":")[0], b = brief(n);
-        return `<button type="button" class="st${n.error ? " err" : ""}${n.id === latest ? " latest" : ""}" data-n="${n.id}" aria-expanded="${openStep === n.id}"><b>${esc(tool)}</b>${b ? " · " + esc(b) : ""}</button>`;
-      }
-      if (n.kind === "finding") {
-        const title = String(n.label).split(": ").slice(1).join(": ") || n.label;
-        return `<button type="button" class="fd ${esc(n.severity || "info")}" data-n="${n.id}" aria-expanded="${openStep === n.id}">${esc(n.severity || "")} · ${esc(title)}</button>`;
-      }
-      return "";
+      const tool = String(n.label).split(":")[0], b = brief(n), [cat, ic] = TOOLS[tool] || ["info", "•"];
+      return `<button type="button" class="st c-${cat}${n.error ? " err" : ""}${n.id === latest ? " latest" : ""}" data-n="${n.id}" aria-expanded="${openStep === n.id}"><i>${esc(ic)}</i><b>${esc(tool)}</b>${b ? `<span>${esc(b)}</span>` : ""}</button>`;
+    };
+    const fline = (n) => {
+      const title = String(n.label).split(": ").slice(1).join(": ") || n.label, host = String(n.label).split(": ")[0];
+      return `<button type="button" class="fdr ${esc(n.severity || "info")}" data-n="${n.id}" aria-expanded="${openStep === n.id}"><span class="sev">${esc(n.severity || "info")}</span><span class="ft">${esc(title)}</span><span class="fh">${esc(host)}</span></button>`;
     };
     const detail = (n) => {
       if (openStep !== n.id) return "";
@@ -538,20 +542,25 @@
     };
     const goal = (n) => {
       const ch = (kids.get(n.id) || []).map((id) => byId.get(id)).filter(Boolean).sort((a, b) => a.id - b.id);
-      const steps = ch.filter((c) => c.kind === "tool_call" || c.kind === "finding");
+      const steps = ch.filter((c) => c.kind === "tool_call");
+      const finds = ch.filter((c) => c.kind === "finding");
       const subs = ch.filter((c) => c.kind === "goal" || c.kind === "delegate");
-      const open = steps.find((c) => c.id === openStep);
-      return `<div class="fg${n.status === "closed" ? " closed" : ""}${n.agent && n.agent !== "main" ? " sub" : ""}">
-        <div class="fg-h"><span class="fg-i">⬢</span><span class="fg-t">${esc(n.label)}</span></div>
+      const open = steps.concat(finds).find((c) => c.id === openStep);
+      const isLive = live && n.status !== "closed";
+      const worst = ["critical", "high", "medium", "low", "info"].find((sv) => finds.some((f) => f.severity === sv));
+      return `<div class="fg${n.status === "closed" ? " closed" : ""}${isLive ? " live" : ""}${n.agent && n.agent !== "main" ? " sub" : ""}${worst ? " w-" + worst : ""}">
+        <div class="fg-h"><span class="fg-t">${esc(n.label)}</span><span class="fg-m">${steps.length ? `<em>${steps.length} ${esc(t.lg_tool)}</em>` : ""}${finds.length ? `<em class="fm">${finds.length} ${esc(t.lg_find)}</em>` : ""}</span></div>
         ${n.result ? `<p class="fg-r">${esc(n.result)}</p>` : ""}
         ${steps.length ? `<div class="steps">${steps.map(chip).join("")}</div>` : ""}
+        ${finds.length ? `<div class="fdl">${finds.map(fline).join("")}</div>` : ""}
         ${open ? detail(open) : ""}
         ${subs.map((s2) => s2.kind === "goal" ? goal(s2) : deleg(s2)).join("")}
       </div>`;
     };
     const deleg = (n) => {
       const ch = (kids.get(n.id) || []).map((id) => byId.get(id)).filter(Boolean).sort((a, b) => a.id - b.id);
-      return `<div class="sub-g"><div class="sub-h">◆ ${esc(n.label)} <small>${esc(n.detail || "")}</small></div>${ch.filter((c) => c.kind === "goal").map(goal).join("")}</div>`;
+      const model = String(n.detail || "").split(" · ")[0].replace("claude-", "").replace(/-(\d)-(\d)$/, " $1.$2");
+      return `<div class="sub-g"><div class="sub-h"><span class="ag">${esc(n.agent || "")}</span><span class="am">${esc(model)}</span><span class="at">${esc(String(n.label).split(": ").slice(1).join(": "))}</span><small>${esc(String(n.detail || "").split(" · ").slice(1).join(" · "))}</small></div>${ch.filter((c) => c.kind === "goal").map(goal).join("")}</div>`;
     };
     const roots = g.nodes.filter((n) => !hasParent.has(n.id) && n.kind === "goal").sort((a, b) => a.id - b.id);
     box.innerHTML = roots.map(goal).join("") || `<div class="empty">—</div>`;

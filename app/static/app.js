@@ -289,7 +289,7 @@ async function tick() {
   try { s = await (await fetch(`/api/scan/${current}`, {cache: "no-store"})).json(); }
   catch (e) { return; }
   scan = s; hosts = s.hosts || [];
-  renderProgress(s); renderActive(s); renderCve(s); renderSvc(s); renderLookalike(s); renderSeo(s); renderSubdomains(s); renderScanpick(s); renderStats(); renderPosture(s); renderHosts();
+  renderProgress(s); renderActive(s); renderCve(s); renderSvc(s); renderExt(s); renderLookalike(s); renderSeo(s); renderSubdomains(s); renderScanpick(s); renderStats(); renderPosture(s); renderHosts();
   $("#md").href = `/report?id=${current}&lang=${LANG}`;   // nyomtatható PDF-jelentés (a UI nyelvén)
   $("#md").target = "_blank";
   $("#xlsx").href = `/api/export/${current}.xlsx`;
@@ -301,7 +301,8 @@ async function tick() {
   const cveIdle = !["queued", "running"].includes(s.cve_status);
   const svcIdle = !["queued", "running"].includes(s.svc_status);
   const subIdle = !["queued", "running"].includes(s.sub_status);
-  const seoIdle = !["queued", "running"].includes(s.seo_status) && !["queued", "running"].includes(s.lk_status);
+  const seoIdle = !["queued", "running"].includes(s.seo_status) && !["queued", "running"].includes(s.lk_status)
+    && !Object.values(s.ext || {}).some(x => x && x.status === "running");
   if (passiveDone && activeIdle && cveIdle && svcIdle && subIdle && seoIdle) { stopPoll(); $("#go").disabled = false; $("#activego").disabled = false; $("#cvego").disabled = false; $("#svcgo").disabled = false; $("#seogo").disabled = false; $("#subgo").disabled = false; loadHistory(); }
 }
 
@@ -319,6 +320,56 @@ function renderCve(s) {
     $("#cstage").textContent = t("cve_scanning");
     $("#cprogtxt").textContent = `${s.cve_done || 0} / ${s.cve_total || 0}`;
   }
+}
+
+async function startExt(kind) {   // bővített felderítés: related / code / cloud
+  if (!current) return;
+  const kws = kind === "cloud" ? ($("#ext-kw").value || "").split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
+  try {
+    const r = await fetch(`/api/scan/${current}/ext/${kind}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({keywords: kws})});
+    if (!r.ok) { const e = await r.json().catch(() => ({})); alert(e.detail || t("err_start")); return; }
+    startPoll();
+  } catch (e) { alert(t("err_start")); }
+}
+
+function renderExt(s) {
+  const passiveDone = ["done", "error", "canceled"].includes(s.status);
+  $("#extcard").classList.toggle("hide", !passiveDone || s.status === "error" || (s.opts || {}).target_kind === "ip");
+  const ext = s.ext || {};
+  ["related", "code", "cloud"].forEach(k => {
+    const run = (ext[k] || {}).status === "running";
+    const b = $("#ext-" + k);
+    b.disabled = run;
+    b.textContent = run ? t("ext_running") : t("ext_" + k);
+  });
+  let html = "";
+  const rel = (ext.related || {}).result;
+  if (rel) {
+    html += `<h3 class="exth">${esc(t("ext_related"))} · ${rel.candidates.length}</h3>`
+      + (rel.own_name_servers.length ? `<p class="sub">${esc(t("ext_ns", rel.own_name_servers.join(", ")))}</p>` : "")
+      + `<div class="extlist">${rel.candidates.slice(0, 150).map(c => `<span class="tag" title="${esc(c.sources.join(", "))}">${esc(c.domain)}</span>`).join(" ")}</div>`
+      + (rel.notes || []).map(n => `<p class="sub">${esc(n)}</p>`).join("");
+  }
+  const code = (ext.code || {}).result;
+  if (code) {
+    html += `<h3 class="exth">${esc(t("ext_code"))} · ${code.total_count}</h3>`
+      + (code.hosts_found.length ? `<p class="sub">${esc(t("ext_hosts"))}: ${code.hosts_found.slice(0, 60).map(h => `<span class="tag">${esc(h)}</span>`).join(" ")}</p>` : "")
+      + (code.items.length ? `<div class="tablewrap"><table><tr><th>Repo</th><th>${esc(t("ext_path"))}</th><th>${esc(t("ext_secrets"))}</th></tr>`
+      + code.items.slice(0, 40).map(i => `<tr><td class="m">${esc(i.repo)}${i.own_org ? ` <span class="bdg good">org</span>` : ""}</td>
+        <td class="m"><a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.path)}</a></td>
+        <td class="m">${i.secrets.length ? i.secrets.map(x => `<span class="bdg bad">${esc(x)}</span>`).join(" ") : "—"}</td></tr>`).join("")
+      + `</table></div>` : "") + `<p class="sub">${esc(code.note)}</p>`;
+  }
+  const cl = (ext.cloud || {}).result;
+  if (cl) {
+    html += `<h3 class="exth">${esc(t("ext_cloud"))} · ${cl.found.length} / ${cl.tried}</h3>`
+      + (cl.found.length ? `<div class="tablewrap"><table><tr><th>${esc(t("ext_provider"))}</th><th>${esc(t("ext_name"))}</th><th>${esc(t("ext_state"))}</th></tr>`
+        + cl.found.map(f => `<tr><td class="m">${esc(f.provider)}</td><td class="m">${esc(f.name)}</td><td class="m">${f.state === "public-listable"
+          ? `<span class="bdg bad">${esc(t("ext_listable"))}${f.objects_listed != null ? " · " + f.objects_listed : ""}</span>` : esc(f.state)}</td></tr>`).join("") + "</table></div>" : "")
+      + `<p class="sub">${esc(cl.note)}</p>`;
+  }
+  ["related", "code", "cloud"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
+  $("#extres").innerHTML = html;
 }
 
 async function startLookalike() {   // megtévesztő domainek (csak DNS)
@@ -750,7 +801,7 @@ function markHistory() {
 
 function resetView() {
   current = null; stopPoll();
-  ["results", "stats", "ctxbar", "posture", "scanpick", "activecard", "cvecard", "svccard", "lkcard", "seocard", "subcard"].forEach(id => $("#" + id).classList.add("hide"));
+  ["results", "stats", "ctxbar", "posture", "scanpick", "activecard", "cvecard", "svccard", "extcard", "lkcard", "seocard", "subcard"].forEach(id => $("#" + id).classList.add("hide"));
   markHistory();
 }
 
@@ -767,6 +818,7 @@ $("#activego").addEventListener("click", startActive);
 $("#cvego").addEventListener("click", startCve);
 $("#svcgo").addEventListener("click", startSvc);
 $("#lkgo").addEventListener("click", startLookalike);
+["related", "code", "cloud"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
 $("#seogo").addEventListener("click", startSeo);
 $("#seoadd").addEventListener("click", addSeoUrl);
 $("#seourl").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addSeoUrl(); } });

@@ -134,6 +134,29 @@ def _cvetxt(v: dict) -> str:
     return out
 
 
+def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
+    """Bővített felderítés szöveges sorai (MD/HTML/PDF közös forrás)."""
+    ext = scan.get("ext") or {}
+    en = lang == "en"
+    out = []
+    c = (ext.get("cloud") or {}).get("result")
+    if c:
+        out.append(("Cloud storage" if en else "Felhő-tárhelyek") + f" ({len(c['found'])} / {c['tried']}): "
+                   + (", ".join(f"{x['provider']}:{x['name']} [{x['state']}]" for x in c["found"][:20]) or "—"))
+    g = (ext.get("code") or {}).get("result")
+    if g:
+        sec = [i for i in g["items"] if i.get("secrets")]
+        out.append(("Public code (GitHub)" if en else "Nyilvános kód (GitHub)") + f": {g['total_count']} "
+                   + ("hits" if en else "találat") + f"; {len(g['hosts_found'])} " + ("hostnames" if en else "hostnév")
+                   + f"; {len(sec)} " + ("files with masked secret patterns" if en else "fájlban maszkolt titok-minta")
+                   + (": " + ", ".join(f"{i['repo']}/{i['path']}" for i in sec[:8]) if sec else ""))
+    r = (ext.get("related") or {}).get("result")
+    if r:
+        out.append(("Related domains" if en else "Kapcsolódó domainek") + f" ({len(r['candidates'])}): "
+                   + (", ".join(x["domain"] for x in r["candidates"][:40]) or "—"))
+    return out
+
+
 def _lk_rows(scan: dict) -> list[dict]:
     lk = scan.get("lookalike") or {}
     return lk.get("registered") or []
@@ -366,6 +389,11 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
     L.append(f"- **MX:** " + (", ".join(p["mx"]) if p.get("mx") else "✗ nincs"))
     L.append(f"- **NS:** " + (", ".join(p["ns"]) if p.get("ns") else "—"))
     L.append(f"- **MTA-STS:** {ok(p.get('mta_sts'))} · **TLS-RPT:** {ok(p.get('tls_rpt'))} · **BIMI:** {ok(p.get('bimi'))} · **DNSSEC:** {ok(p.get('dnssec'))}")
+    ext_l = _ext_lines(scan, "hu")
+    if ext_l:
+        L.append("")
+        L.append("## Bővített felderítés")
+        L += [f"- {x}" for x in ext_l]
     lk = _lk_rows(scan)
     if lk:
         L.append("")
@@ -752,6 +780,10 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
                    f'<li>NS: {E(", ".join(p.get("ns") or [])) or "—"}</li>'
                    f'<li>MTA-STS: {ok(p.get("mta_sts"))}</li><li>TLS-RPT: {ok(p.get("tls_rpt"))}</li>'
                    f'<li>BIMI: {ok(p.get("bimi"))}</li><li>DNSSEC: {ok(p.get("dnssec"))}</li></ul>')
+        ext_l = _ext_lines(scan, lang)
+        if ext_l:
+            posture += (f'<h2>{"Extended discovery" if lang == "en" else "Bővített felderítés"}</h2><ul class="post">'
+                        + "".join(f"<li>{E(x)}</li>" for x in ext_l) + "</ul>")
         lk = _lk_rows(scan)
         if lk:
             posture += (f'<h2>{"Lookalike domains" if lang == "en" else "Megtévesztő domainek"} ({len(lk)})</h2><ul class="post">'
@@ -879,6 +911,7 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
                          ("NS", ", ".join(p.get("ns") or []) or "—"),
                          ("MTA-STS", ok(p.get("mta_sts"))), ("TLS-RPT", ok(p.get("tls_rpt"))),
                          ("BIMI", ok(p.get("bimi"))), ("DNSSEC", ok(p.get("dnssec"))),
+                         *((("Extended discovery" if lang == "en" else "Bővített felderítés"), x) for x in _ext_lines(scan, lang)),
                          (("Lookalike domains" if lang == "en" else "Megtévesztő domainek"),
                           ", ".join(x["domain"] for x in _lk_rows(scan)[:40]) or "—")):
             story.append(Paragraph(f'<b>{E(lab)}:</b> {E(val)}', S["n"]))

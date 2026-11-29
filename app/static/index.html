@@ -181,6 +181,19 @@
     </div>
   </section>
 
+  <section class="card hide" id="extcard">
+    <div class="row">
+      <div><h2 data-i18n="ext_title">Bővített felderítés</h2><p class="sub" data-i18n="ext_help">Kapcsolódó domainek (közös névszerver, tanúsítvány), nyilvános kód a GitHubon (hostnevek, maszkolt titok-minták) és a szervezet nevét viselő felhő-tárhelyek. Csak olvasás; tartalmat nem töltünk le, kulcsot nem próbálunk ki.</p></div>
+    </div>
+    <div class="extrow">
+      <button class="btn" id="ext-related" type="button" data-kind="related" data-i18n="ext_related">Kapcsolódó domainek</button>
+      <button class="btn" id="ext-code" type="button" data-kind="code" data-i18n="ext_code">Nyilvános kód (GitHub)</button>
+      <input class="input" id="ext-kw" type="text" autocomplete="off" data-i18n-ph="ext_kw_ph" placeholder="cégnév, termék (opcionális)">
+      <button class="btn" id="ext-cloud" type="button" data-kind="cloud" data-i18n="ext_cloud">Felhő-tárhelyek</button>
+    </div>
+    <div id="extres"></div>
+  </section>
+
   <section class="card hide" id="lkcard">
     <div class="row">
       <div><h2 data-i18n="lk_title">Megtévesztő domainek</h2><p class="sub" data-i18n="lk_help">Elírás-, betűcsere- és TLD-változatok (pl. adathalászathoz regisztrált domainek). Csak DNS-lekérdezés, a talált oldalakat nem nyitjuk meg.</p></div>

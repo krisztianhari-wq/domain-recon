@@ -508,6 +508,21 @@ async def api_scan_subdomains(scan_id: str):
     return {"id": scan_id, "subdomains": "running"}
 
 
+@app.post("/api/scan/{scan_id}/ext/{kind}")
+async def api_scan_ext(scan_id: str, kind: str, payload: dict = Body(default={})):
+    """Bővített felderítés: cloud / code / related. A cloud opcionálisan további kulcsszavakat kap (pl. cégnév)."""
+    if kind not in engine.Engine.EXT_KINDS:
+        raise HTTPException(404, "Ismeretlen fajta.")
+    s = db.get_scan(scan_id)
+    if not s:
+        raise HTTPException(404, "Nincs ilyen vizsgálat.")
+    if (s.get("ext") or {}).get(kind, {}).get("status") == "running":
+        raise HTTPException(409, "Már fut.")
+    kws = [str(k)[:40] for k in (payload.get("keywords") or [])][:4] if isinstance(payload, dict) else []
+    engine.start_ext(db, scan_id, kind, kws)
+    return {"ok": True}
+
+
 @app.post("/api/scan/{scan_id}/lookalike")
 async def api_scan_lookalike(scan_id: str):
     """Megtévesztő domainek (csak DNS) a scan domainjére."""

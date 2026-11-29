@@ -36,6 +36,7 @@ graph, and standalone desktop apps for macOS and Windows.
   attack-framework console, and risky exposed services (databases, RDP, SMB, Redis, …).
 - **Threat intel enrichment:** CVE hits are flagged with CISA KEV (known exploited) and FIRST EPSS (exploitation probability; EPSS data by FIRST.org); passive Shodan InternetDB data per IP (free for non-commercial use); Shodan-compatible favicon hashes.
 - **More DNS / e-mail checks:** MTA-STS, TLS-RPT, BIMI and DNSSEC; **lookalike / typosquat domains** (DNS-only, dnstwist-style permutations).
+- **Extended discovery:** related domains (other domains on the organization's own name servers, shared certificates), public code on GitHub mentioning the domain (hostnames, masked secret patterns; needs a GitHub token) and cloud storage named after the organization (S3 / GCS / Azure; existence and public listing only, nothing is downloaded).
 - **AI Recon** (`/ai`, experimental): an autonomous LLM agent (Anthropic API key required) that maps the attack surface on its own within a budget and time limit, using only the built-in GET-only checks; scope rules are enforced in code (expansion depth, no port scans of CDN / large cloud IPs), targets can be anonymized towards the LLM, and every step is logged. The result is a live exploration graph, an English report and a diff against the previous run.
 - Optional **DNS brute-force** with a built-in prefix wordlist.
 
