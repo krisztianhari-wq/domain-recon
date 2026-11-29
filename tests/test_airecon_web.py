@@ -1,0 +1,72 @@
+"""AI Recon webes API (/api/ai/*): validálás, kulcs-hiány, listázás, 404-ek (ideiglenes adatkönyvtár, nincs LLM-hívás)."""
+import asyncio
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+_TMP = tempfile.TemporaryDirectory()
+os.environ["RECON_DATA"] = _TMP.name             # a main.py importkor nyitja meg a DB-t
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import main  # noqa: E402
+from app.airecon import run as rrun  # noqa: E402
+from app.airecon.store import Store  # noqa: E402
+
+OK_BODY = {"seeds": "example.com", "budget": 1, "minutes": 10, "max_depth": 2, "anon": True, "authorized": True}
+
+
+class WebTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.c = TestClient(main.app)
+
+    def test_page_and_status(self):
+        r = self.c.get("/ai")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("ai.js?v=", r.text)
+        st = self.c.get("/api/ai/status").json()
+        self.assertIn("available", st)
+        self.assertEqual(st["running"], [])
+
+    def test_authorization_required(self):
+        r = self.c.post("/api/ai/run", json={**OK_BODY, "authorized": False})
+        self.assertEqual(r.status_code, 400)
+
+    def test_no_key_503(self):
+        with mock.patch.object(rrun, "key_available", lambda: False):
+            self.assertEqual(self.c.post("/api/ai/run", json=OK_BODY).status_code, 503)
+
+    def test_bad_seeds_400(self):
+        with mock.patch.object(rrun, "key_available", lambda: True):
+            self.assertEqual(self.c.post("/api/ai/run", json={**OK_BODY, "seeds": "not a host !!"}).status_code, 400)
+
+    def test_start_runs_in_background_and_lists(self):
+        started = {}
+
+        async def fake_start(db, seeds, **kw):
+            started.update(kw, seeds=seeds)
+            Store(db).create_run(kw["run_id"], kw["run_id"], seeds, "m", kw["budget_usd"], {}, "x")
+            await asyncio.sleep(0)
+            return kw["run_id"], {}
+        with mock.patch.object(rrun, "key_available", lambda: True), mock.patch.object(rrun, "start", fake_start):
+            r = self.c.post("/api/ai/run", json={**OK_BODY, "budget": 999, "seeds": "example.com, 8.8.8.8"})
+            self.assertEqual(r.status_code, 200)
+            rid = r.json()["id"]
+        self.assertRegex(rid, r"^ai-[0-9a-f]{10}$")
+        self.assertEqual(started["budget_usd"], 20.0)            # a felső korlátra vágva
+        self.assertEqual(started["seeds"], ["example.com", "8.8.8.8"])
+        self.assertTrue(started["anon"])
+        ids = [x["id"] for x in self.c.get("/api/ai/runs").json()]
+        self.assertIn(rid, ids)
+        self.assertEqual(self.c.get(f"/api/ai/run/{rid}/graph").json(), {"nodes": [], "edges": []})
+        self.assertEqual(self.c.post(f"/api/ai/run/{rid}/stop").status_code, 409)
+
+    def test_unknown_run_404(self):
+        for path in ("/api/ai/run/ai-0000000000", "/api/ai/run/x/events", "/api/ai/run/../graph"):
+            self.assertIn(self.c.get(path).status_code, (404, 405))
+
+
+if __name__ == "__main__":
+    unittest.main()

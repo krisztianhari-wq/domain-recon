@@ -744,7 +744,7 @@ addEventListener("resize", setHeaderH);
 (async () => { try { const v = await (await fetch("/api/version", {cache: "no-store"})).json(); $("#ver").textContent = "v" + v.version + (v.build ? " · " + v.build : ""); } catch (e) { /* no-op */ } })();
 loadHistory();
 const h = location.hash.replace("#", "");
-if (/^[0-9a-f]{16}$/.test(h)) openScan(h);
+if (/^([0-9a-f]{16}|ai-[0-9a-f]{10})$/.test(h)) openScan(h);
 
 // ---------------------------------------------------------------- SEO / AI-láthatóság
 let seoCands = null, seoCandKey = "", seoManual = [], seoChecked = null;

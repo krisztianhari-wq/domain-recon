@@ -85,6 +85,22 @@ class Store:
             d[k] = json.loads(d[k]) if d.get(k) else None
         return d
 
+    def recent_runs(self, limit: int = 30) -> list[dict]:
+        rows = self.cx.execute("SELECT id FROM ai_runs ORDER BY started DESC LIMIT ?", (limit,)).fetchall()
+        out = []
+        for (rid,) in rows:
+            r = self.get_run(rid)
+            r.pop("snapshot", None)
+            out.append(r)
+        return out
+
+    def mark_interrupted(self) -> int:
+        """Szerver-újraindításkor a „running” futásokat lezárja (a háttérfeladat nem él tovább)."""
+        cur = self.cx.execute("UPDATE ai_runs SET status='error', error='interrupted by a server restart', "
+                              "finished=? WHERE status='running'", (int(time.time()),))
+        self.cx.commit()
+        return cur.rowcount
+
     def previous_run(self, run_id: str) -> dict | None:
         """A legutóbbi korábbi, pillanatképpel lezárt futás ugyanazokra a seedekre (sorrendtől függetlenül)."""
         cur = self.get_run(run_id)

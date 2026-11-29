@@ -1,0 +1,129 @@
+"""AI Recon webes API (/api/ai/*): futás indítása, listázás, élő eseménynapló, gráf, leállítás.
+
+Ugyanaz a védelem érvényes rá, mint a recon többi végpontjára (a main.py middleware-je: proxy-titok, Host,
+törzsméret). Egyszerre legfeljebb `RECON_AI_MAX` futás (alap 1). A kulcs: ANTHROPIC_API_KEY vagy
+ANTHROPIC_API_KEY_FILE (Docker secret) – ha nincs, a felület ezt jelzi, indítani nem lehet.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+
+from fastapi import APIRouter, HTTPException, Request
+
+from app.airecon import graph as rgraph
+from app.airecon import run as rrun
+from app.airecon.scope import normalize_target
+from app.airecon.store import Store
+
+MAX_RUNS = int(os.getenv("RECON_AI_MAX", "1"))
+MAX_SEEDS = 10
+LIMITS = {"budget": (0.5, 20.0), "minutes": (5, 240), "max_depth": (1, 4)}
+_RUN_ID = re.compile(r"^ai-[0-9a-f]{10}$")
+
+
+def make_router(db) -> APIRouter:
+    store = Store(db)
+    store.mark_interrupted()
+    tasks: dict[str, asyncio.Task] = {}
+    agents: dict = {}
+    r = APIRouter(prefix="/api/ai")
+
+    def _live() -> list[str]:
+        for k in [k for k, t in tasks.items() if t.done()]:
+            tasks.pop(k, None)
+            agents.pop(k, None)
+        return list(tasks)
+
+    def _run_or_404(run_id: str) -> dict:
+        run = store.get_run(run_id) if _RUN_ID.match(run_id or "") else None
+        if not run:
+            raise HTTPException(404, "no such run")
+        run.pop("snapshot", None)
+        run["live"] = run_id in _live()
+        return run
+
+    @r.get("/status")
+    async def status():
+        return {"available": rrun.key_available(), "running": _live(), "max_runs": MAX_RUNS, "limits": LIMITS}
+
+    @r.post("/run")
+    async def start_run(request: Request):
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            raise HTTPException(400, "invalid JSON")
+        if body.get("authorized") is not True:
+            raise HTTPException(400, "authorization must be confirmed")
+        if not rrun.key_available():
+            raise HTTPException(503, "no Anthropic API key configured on the server")
+        if len(_live()) >= MAX_RUNS:
+            raise HTTPException(409, "another AI Recon run is in progress")
+        raw = body.get("seeds") or []
+        if isinstance(raw, str):
+            raw = re.split(r"[\s,;]+", raw)
+        seeds = [n[1] for n in (normalize_target(s) for s in raw if s) if n][:MAX_SEEDS]
+        if not seeds:
+            raise HTTPException(400, "give at least one domain or public IP")
+        try:
+            budget = min(max(float(body.get("budget", 10)), LIMITS["budget"][0]), LIMITS["budget"][1])
+            minutes = min(max(float(body.get("minutes", 120)), LIMITS["minutes"][0]), LIMITS["minutes"][1])
+            depth = int(min(max(int(body.get("max_depth", 3)), LIMITS["max_depth"][0]), LIMITS["max_depth"][1]))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "invalid number")
+        anon = body.get("anon")
+        anon = anon if isinstance(anon, bool) else None
+        run_id = rrun.new_run_id()
+
+        async def go():
+            try:
+                await rrun.start(db, seeds, budget_usd=budget, minutes=minutes, max_depth=depth, anon=anon,
+                                 run_id=run_id, registry=agents)
+            except asyncio.CancelledError:
+                pass                              # a start() „canceled”-re állította
+            except Exception:  # noqa: BLE001     – az ügynök a hibát a futás rekordjába írja
+                if (store.get_run(run_id) or {}).get("status") == "running":
+                    store.update_run(run_id, status="error", error="failed to start")
+
+        tasks[run_id] = asyncio.create_task(go())
+        await asyncio.sleep(0)                    # a futás-rekord létrejöjjön, mire a felület lekéri
+        return {"id": run_id}
+
+    @r.get("/runs")
+    async def runs():
+        live = set(_live())
+        return [{k: x.get(k) for k in ("id", "seeds", "status", "model", "budget_usd", "spent_usd", "critical",
+                                       "started", "finished", "opts")} | {"live": x["id"] in live}
+                for x in store.recent_runs()]
+
+    @r.get("/run/{run_id}")
+    async def run_detail(run_id: str):
+        return _run_or_404(run_id)
+
+    @r.get("/run/{run_id}/events")
+    async def run_events(run_id: str, after: int = 0):
+        _run_or_404(run_id)
+        return store.events(run_id, after=max(0, after))
+
+    @r.get("/run/{run_id}/graph")
+    async def run_graph(run_id: str):
+        _run_or_404(run_id)
+        return rgraph.build(store, run_id)
+
+    @r.post("/run/{run_id}/stop")
+    async def stop_run(run_id: str, force: bool = False):
+        """Első Stop: az ügynök a következő körnél zár és megírja az összefoglalót.
+        `force=true`: azonnali megszakítás (összefoglaló nélkül, ha egy eszköz épp sokáig fut)."""
+        _run_or_404(run_id)
+        t = tasks.get(run_id)
+        if not t or t.done():
+            raise HTTPException(409, "run is not in progress")
+        ag = agents.get(run_id)
+        if force or not ag:
+            t.cancel()
+            return {"ok": True, "mode": "force"}
+        ag.stop_requested = True
+        return {"ok": True, "mode": "graceful"}
+
+    return r

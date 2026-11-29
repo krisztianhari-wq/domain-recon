@@ -67,14 +67,14 @@ class AgentTest(unittest.TestCase):
 
     def go(self, script, **kw):
         client = FakeClient(script)
-        run_id, res = asyncio.run(rn.start(self.db, ["192.0.2.5"], client=client, **kw))
+        run_id, res = asyncio.run(rn.start(self.db, ["8.8.8.8"], client=client, **kw))
         return client, run_id, res
 
     def test_happy_path(self):
         client, run_id, res = self.go([
             resp([text("Starting."), use(1, "add_goal", text="Check the seed host", parent_goal_id=0),
                   use(2, "inventory", intent="see inventory", goal_id=0, filter="all", page=0)]),
-            resp([use(3, "record_finding", goal_id=1, host="192.0.2.5", severity="critical",
+            resp([use(3, "record_finding", goal_id=1, host="8.8.8.8", severity="critical",
                       title="Open admin", evidence="from test"),
                   use(4, "host_details", intent="x", goal_id=1, host="nope.example.com"),
                   use(5, "finish", reason="done")]),
@@ -128,7 +128,7 @@ class AgentTest(unittest.TestCase):
         with mock.patch.object(ag, "TOOL_TIMEOUT", 0.2), mock.patch.object(ag.rtools, "run_tool", slow), \
                 mock.patch.object(ag.asyncio, "wait_for", _short_wait_for):
             client, run_id, res = self.go([
-                resp([use(1, "port_scan", intent="x", goal_id=0, hosts=["192.0.2.5"], profile="service")]),
+                resp([use(1, "port_scan", intent="x", goal_id=0, hosts=["8.8.8.8"], profile="service")]),
                 resp([use(2, "finish", reason="done")]),
                 resp([text("S")], stop="end_turn"),
             ])
@@ -139,7 +139,7 @@ class AgentTest(unittest.TestCase):
 
     def test_full_profile_disabled_by_default(self):
         client, run_id, res = self.go([
-            resp([use(1, "port_scan", intent="x", goal_id=0, hosts=["192.0.2.5"], profile="full")]),
+            resp([use(1, "port_scan", intent="x", goal_id=0, hosts=["8.8.8.8"], profile="full")]),
             resp([use(2, "finish", reason="done")]),
             resp([text("S")], stop="end_turn"),
         ])

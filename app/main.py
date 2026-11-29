@@ -116,6 +116,15 @@ async def graph():
     return _page("graph.html")
 
 
+@app.get("/ai")
+async def ai_page():
+    return _page("ai.html")
+
+
+from app.airecon.web import make_router as _ai_router  # noqa: E402
+app.include_router(_ai_router(db))
+
+
 @app.get("/report")
 async def report_page(request: Request):
     q = request.query_params

@@ -34,6 +34,7 @@ graph, and standalone desktop apps for macOS and Windows.
   servers, masked secrets and internal hosts in the source,
   unauthenticated Docker API / kubelet / etcd / Kubernetes API, a reachable ARTEX
   attack-framework console, and risky exposed services (databases, RDP, SMB, Redis, …).
+- **AI Recon** (`/ai`, experimental): an autonomous LLM agent (Anthropic API key required) that maps the attack surface on its own within a budget and time limit, using only the built-in GET-only checks; scope rules are enforced in code (expansion depth, no port scans of CDN / large cloud IPs), targets can be anonymized towards the LLM, and every step is logged. The result is a live exploration graph, an English report and a diff against the previous run.
 - Optional **DNS brute-force** with a built-in prefix wordlist.
 
 **SEO / AI visibility** (separate button, narrow scope by design):

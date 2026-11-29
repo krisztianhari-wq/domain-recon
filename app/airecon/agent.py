@@ -138,6 +138,7 @@ class Agent:
         self.log = log or (lambda line: None)
         self.goals: dict[int, dict] = {}
         self.finished = False
+        self.stop_requested = False      # a felület „Stop” gombja: a következő körnél zár, összefoglalóval
         self.critical = 0
         self.refusals = 0
 
@@ -237,6 +238,9 @@ class Agent:
             for _turn in range(MAX_TURNS):
                 if self.finished:
                     reason = "agent finished"
+                    break
+                if self.stop_requested:
+                    status, reason = "partial", "stopped by user"
                     break
                 if self.budget.frac() >= STOP_AT:
                     status, reason = "partial", "budget limit"
