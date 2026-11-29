@@ -492,7 +492,8 @@ class Engine:
         """Kockázatos kitett szolgáltatások egyszerű jelzése (a 80/443 várt)."""
         risky = {3306: "MySQL", 5432: "PostgreSQL", 6379: "Redis", 27017: "MongoDB", 9200: "Elasticsearch",
                  11211: "Memcached", 3389: "RDP", 23: "Telnet", 445: "SMB", 5900: "VNC", 2375: "Docker API",
-                 9300: "ES-transport", 5601: "Kibana", 15672: "RabbitMQ", 2379: "etcd", 1433: "MSSQL"}
+                 9300: "ES-transport", 5601: "Kibana", 15672: "RabbitMQ", 2379: "etcd", 1433: "MSSQL",
+                 10250: "Kubelet", 10255: "Kubelet (read-only)"}
         flags = []
         for p in ports_out:
             if p["port"] in risky:

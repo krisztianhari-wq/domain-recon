@@ -28,8 +28,12 @@ graph, and standalone desktop apps for macOS and Windows.
   (WordPress, Drupal, Next.js, Laravel, nginx, Cloudflare, …).
 - **Takeover confirmation** (HTTP body fingerprint on the suspected hosts).
 - **Exposure / misconfiguration checks** (safe, GET-only): exposed `.git` / `.env`, directory
-  listing, open Elasticsearch / Kibana / Grafana / Prometheus, Spring actuator, and risky exposed
-  services (databases, RDP, SMB, Redis, …).
+  listing, open Elasticsearch / Kibana / Grafana / Prometheus, Spring actuator, public
+  OpenAPI/Swagger specs and source maps (what AI attack agents use to pick targets) – analysed
+  without calling any endpoint: unauthenticated write operations, sensitive endpoints, other
+  servers, masked secrets and internal hosts in the source,
+  unauthenticated Docker API / kubelet / etcd / Kubernetes API, a reachable ARTEX
+  attack-framework console, and risky exposed services (databases, RDP, SMB, Redis, …).
 - Optional **DNS brute-force** with a built-in prefix wordlist.
 
 **SEO / AI visibility** (separate button, narrow scope by design):
