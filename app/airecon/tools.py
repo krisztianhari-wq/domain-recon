@@ -90,14 +90,16 @@ TOOLS = [
      "input_schema": _schema({"targets": {"type": "array", "items": {"type": "string"}}, "from_host": _FROM})},
     {"name": "port_scan", "strict": True,
      "description": "Active phase on the given hosts: TCP-connect port scan, HTTP/TLS/banner fingerprint, exposure "
-                    "and app-hygiene checks (GET only). IPs of CDNs and large clouds are skipped by policy. "
+                    "and app-hygiene checks (GET only), followed automatically by the version-based CVE check "
+                    "on all given hosts. IPs of CDNs and large clouds are skipped by policy (no port scan). "
                     "Profile 'service' (~60 ports) is the default; 'common' (~1100) for hosts worth a closer look. "
                     f"'full' (1-65535) can take hours per filtered host: only if the run allows it, max "
                     f"{MAX_FULL_SCAN_HOSTS} hosts per call.",
      "input_schema": _schema({"hosts": _HOSTS, "profile": {"type": "string", "enum": ["service", "common", "full"]}})},
     {"name": "cve_check", "strict": True,
      "description": "Known-CVE check on the given hosts from version headers, fingerprints and service banners "
-                    "(banners need a prior port_scan). Version-based, no exploitation.",
+                    "(banners need a prior port_scan). Version-based, no exploitation. port_scan already runs it; "
+                    "use this for hosts that were not port-scanned.",
      "input_schema": _schema({"hosts": _HOSTS})},
     {"name": "exposed_tools", "strict": True,
      "description": "Identify exposed AI, low-code and monitoring tools (Ollama, Open WebUI, Flowise, Langflow, n8n, "
@@ -304,6 +306,9 @@ async def _port_scan(ctx, a):
         if c:
             policy.append({"target": h, "reason": f"CDN/cloud IPs are not port-scanned ({c})"})
     await ctx.engine(ports=a["profile"]).run_active(hosts=hosts, ip_allowed=may_portscan)
+    # A verzió-alapú CVE-ellenőrzés olcsó (GET + a friss bannerek) → minden kiválasztott hoston kötelezően
+    # lefut, nem az ügynök válogat (különben ugyanazon a szerveren egyes hostok kimaradnak).
+    await ctx.engine().run_cve(hosts=hosts)
     return _phase_result(ctx, [h for h in hosts if h not in {p["target"] for p in policy}], skipped + policy)
 
 

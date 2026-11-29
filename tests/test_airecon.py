@@ -178,9 +178,13 @@ class ToolsTest(unittest.TestCase):
         async def fake_active(self_, hosts=None, ip_allowed=None):
             called["hosts"] = hosts
             called["profile"] = self_.profile_name
-        with mock.patch.object(eng.Engine, "run_active", fake_active):
+        async def fake_cve(self_, hosts=None):
+            called["cve"] = hosts
+        with mock.patch.object(eng.Engine, "run_active", fake_active), mock.patch.object(eng.Engine, "run_cve", fake_cve):
             r = self.tool("port_scan", hosts=["cdn.example.com", "shop.example.com", "ghost.example.com"],
                           profile="common")
+        # a verzió-alapú CVE-ellenőrzés automatikusan lefut minden kiválasztott hoston (a CDN-esen is: csak GET)
+        self.assertEqual(called["cve"], ["cdn.example.com", "shop.example.com"])
         self.assertEqual(called["profile"], "common")
         reasons = {s["target"]: s["reason"] for s in r["skipped"]}
         self.assertIn("not port-scanned", reasons["cdn.example.com"])
@@ -217,6 +221,29 @@ class DnsProbeTest(unittest.TestCase):
         self.assertTrue(res["wildcard"])
         self.assertEqual(res["added"], ["app.example.org"])
         self.assertEqual(self.env.ctx.host("app.example.org")["ai_depth"], 1)
+
+    def test_discover_and_add_hosts_mark_takeover(self):
+        async def gather(base, client):
+            return ["stg.example.com"], {}
+
+        async def wc(base):
+            return []
+
+        async def resolve(self_, host):
+            return {"ips": ["192.0.2.60"], "public_ips": [], "cname": "d123.cloudfront.net", "v4": ["192.0.2.60"],
+                    "v6": [], "ips_info": []}
+
+        async def none(*a, **k):
+            return None
+        with mock.patch.object(eng.sources, "gather", gather), mock.patch.object(eng.enrich, "detect_wildcard", wc), \
+                mock.patch.object(eng.Engine, "_resolve", resolve), \
+                mock.patch.object(eng.enrich, "reverse_dns", none), mock.patch.object(eng.enrich, "asn_lookup", none):
+            run(self.env.ctx.engine()._discover(["example.com"], extra={"ai_depth": 1}))
+            run(self.env.ctx.engine().add_hosts(["dev.example.com"], [], extra={"ai_depth": 1}))
+        for h in ("stg.example.com", "dev.example.com"):
+            t = self.env.ctx.host(h).get("takeover")
+            self.assertEqual((t or {}).get("service"), "CloudFront", h)
+            self.assertEqual(self.env.ctx.host(h)["ai_depth"], 1)
 
     def test_kickoff_mentions_unresolved_seed(self):
         from app.airecon import run as rn

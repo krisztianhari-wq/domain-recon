@@ -309,6 +309,7 @@ class Engine:
         progress("resolve", 0, len(new))
         resolved = await self._resolve_all(new, wildcards, extra=extra)   # új hostok megjelölése
         await self._enrich(resolved)
+        self._mark_takeover(resolved, wildcards)   # mint a passzív fázisban (AI Recon / aldomén-fázis is)
         return resolved
 
     async def probe_names(self, base: str, extra: dict | None = None) -> dict:
@@ -367,6 +368,7 @@ class Engine:
                 skipped.append({"target": n, "reason": "does not resolve"})
         resolved.update(res2)
         await self._enrich(resolved)
+        self._mark_takeover(res2, set())
         hosts_now = self.db.hosts(self.id)
         self.db.set_counts(self.id, len(hosts_now), sum(1 for h in hosts_now if h.get("alive")),
                            sum(len(h.get("ports", [])) for h in hosts_now))
