@@ -3,6 +3,7 @@
   python -m app.cli scan example.com                      # csak passzív (alap)
   python -m app.cli scan example.com --active             # passzív + aktív (portscan, ujjlenyomat)
   python -m app.cli scan example.com --active --ports full --intensity normal --brute --json
+  python -m app.cli airecon example.com --authorized --budget 10 --minutes 120   # AI Recon (ANTHROPIC_API_KEY kell)
 """
 from __future__ import annotations
 
@@ -70,6 +71,25 @@ async def _run(args):
           f" · wildcard:{len(db.meta.get('wildcard') or [])}", file=sys.stderr)
 
 
+async def _airecon(args):
+    import os
+    import time as _t
+
+    from .airecon.run import start
+    from .db import DB
+    data = os.getenv("RECON_DATA", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"))
+    db = DB(os.path.join(data, "recon.db"))
+    t0 = _t.time()
+
+    def log(line):
+        print(f"[{(_t.time() - t0) / 60:5.1f}m] {line}", flush=True)
+    run_id, res = await start(db, args.seeds, budget_usd=args.budget, minutes=args.minutes, model=args.model,
+                              effort=args.effort, max_depth=args.max_depth,
+                              allow_full=args.allow_full, log=log)
+    print(f"\nrun {run_id}: {res['status']} ({res['reason']}), ${res['spent_usd']:.2f}, critical: {res['critical']}\n")
+    print(res["summary"])
+
+
 def main():
     ap = argparse.ArgumentParser(prog="domain-recon")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -83,8 +103,18 @@ def main():
     s.add_argument("--no-ports", action="store_true", help="aktívban portscan nélkül")
     s.add_argument("--private", action="store_true", help="privát IP-ket is szkennel")
     s.add_argument("--json", action="store_true")
+    a = sub.add_parser("airecon", help="AI Recon: önjáró, LLM-vezérelt felderítés (ANTHROPIC_API_KEY)")
+    a.add_argument("seeds", nargs="+", help="domain(ek) / IP(k)")
+    a.add_argument("--authorized", action="store_true", required=True,
+                   help="kötelező: írásos engedélyed van a célpontok és a hozzájuk tartozó infrastruktúra vizsgálatára")
+    a.add_argument("--budget", type=float, default=10.0, help="USD-keret (alap 10)")
+    a.add_argument("--minutes", type=float, default=120, help="időkeret percben (alap 120)")
+    a.add_argument("--model", default="claude-opus-5-5")
+    a.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
+    a.add_argument("--max-depth", type=int, default=3)
+    a.add_argument("--allow-full", action="store_true", help="a teljes (1-65535) portscan engedélyezése (lassú)")
     args = ap.parse_args()
-    asyncio.run(_run(args))
+    asyncio.run(_airecon(args) if args.cmd == "airecon" else _run(args))
 
 
 if __name__ == "__main__":

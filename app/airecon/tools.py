@@ -45,7 +45,9 @@ class ToolContext:
 
 # ------------------------------- sémák -------------------------------
 def _schema(props: dict) -> dict:
-    props = {"intent": {"type": "string", "description": "One sentence: why you call this tool now."}, **props}
+    props = {"intent": {"type": "string", "description": "One sentence: why you call this tool now."},
+             "goal_id": {"type": "integer", "description": "The goal this call works on (0 = the overall goal)."},
+             **props}
     return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
 
 
@@ -78,7 +80,9 @@ TOOLS = [
     {"name": "port_scan", "strict": True,
      "description": "Active phase on the given hosts: TCP-connect port scan, HTTP/TLS/banner fingerprint, exposure "
                     "and app-hygiene checks (GET only). IPs of CDNs and large clouds are skipped by policy. "
-                    f"Profile 'full' (1-65535) is limited to {MAX_FULL_SCAN_HOSTS} hosts per call.",
+                    "Profile 'service' (~60 ports) is the default; 'common' (~1100) for hosts worth a closer look. "
+                    f"'full' (1-65535) can take hours per filtered host: only if the run allows it, max "
+                    f"{MAX_FULL_SCAN_HOSTS} hosts per call.",
      "input_schema": _schema({"hosts": _HOSTS, "profile": {"type": "string", "enum": ["service", "common", "full"]}})},
     {"name": "cve_check", "strict": True,
      "description": "Known-CVE check on the given hosts from version headers, fingerprints and service banners "
@@ -241,6 +245,9 @@ async def _add_targets(ctx, a):
 
 
 async def _port_scan(ctx, a):
+    if a["profile"] == "full" and not ctx.opts.get("allow_full"):
+        return {"error": "profile 'full' is disabled for this run (it can take hours per filtered host); "
+                         "use 'common'"}
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
     if a["profile"] == "full" and len(hosts) > MAX_FULL_SCAN_HOSTS:
         skipped += [{"target": h, "reason": f"profile 'full' is limited to {MAX_FULL_SCAN_HOSTS} hosts"}

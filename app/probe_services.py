@@ -13,6 +13,8 @@ ismert sebezhető verzió (CVE) → a CVE súlyossága (high/critical).
 """
 from __future__ import annotations
 
+import json
+
 import re
 
 _EV = 200  # evidence-hossz korlát
@@ -77,7 +79,13 @@ def _lt(v: str, target: tuple) -> bool:
 async def _ollama(client, origin, host=None):
     r = await _get(client, f"{origin}/api/version", host)
     root = await _get(client, f"{origin}/", host)
-    is_ollama = (r and r[0] == 200 and '"version"' in r[1]) or (root and "Ollama is running" in (root[1] or ""))
+    # Az Ollama /api/version válasza PONTOSAN {"version": "…"} – más app saját verzió-végpontja
+    # (pl. {"version": "0.5.1", "name": "…"}) nem találat (álpozitív volt, 2026-11-29).
+    try:
+        vj = json.loads(r[1]) if r and r[0] == 200 else None
+    except ValueError:
+        vj = None
+    is_ollama = (isinstance(vj, dict) and set(vj) == {"version"}) or bool(root and "Ollama is running" in (root[1] or ""))
     if not is_ollama:
         return None
     ver = _ver(r'"version"\s*:\s*"([^"]+)"', r[1]) if r else ""

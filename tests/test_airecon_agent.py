@@ -1,0 +1,156 @@
+"""AI Recon M2: ügynök-ciklus álkliensel (nincs API-hívás, nincs hálózat)."""
+import asyncio
+import copy
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace as NS
+from unittest import mock
+
+from app import db as dbm
+from app import engine as eng
+from app.airecon import agent as ag
+from app.airecon import run as rn
+from app.airecon.store import Store
+
+
+def text(t):
+    return NS(type="text", text=t)
+
+
+def use(i, name, **inp):
+    return NS(type="tool_use", id=f"tu{i}", name=name, input=inp)
+
+
+def resp(content, stop="tool_use", tokens=(1000, 200), model="claude-opus-5-5"):
+    return NS(content=content, stop_reason=stop, model=model, stop_details=None,
+              usage=NS(input_tokens=tokens[0], output_tokens=tokens[1], cache_read_input_tokens=0,
+                       cache_creation_input_tokens=0))
+
+
+class FakeClient:
+    """A beta.messages.create hívásokra sorban a megadott válaszokat adja, és elmenti a kéréseket."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+        self.beta = NS(messages=NS(create=self._create))
+
+    async def _create(self, **kw):
+        self.calls.append(copy.deepcopy({k: v for k, v in kw.items() if k != "tools"}) | {"tools": kw["tools"]})
+        return self.script.pop(0)
+
+
+async def _none(*a, **k):
+    return None
+
+
+_real_wait_for = asyncio.wait_for
+
+
+async def _short_wait_for(aw, timeout):
+    return await _real_wait_for(aw, timeout=min(timeout, 0.2))
+
+
+class AgentTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.db = dbm.DB(os.path.join(self.dir.name, "t.db"))
+        p = [mock.patch.object(eng.enrich, "reverse_dns", _none), mock.patch.object(eng.enrich, "asn_lookup", _none)]
+        for x in p:
+            x.start()
+            self.addCleanup(x.stop)
+
+    def tearDown(self):
+        self.db.close()
+        self.dir.cleanup()
+
+    def go(self, script, **kw):
+        client = FakeClient(script)
+        run_id, res = asyncio.run(rn.start(self.db, ["192.0.2.5"], client=client, **kw))
+        return client, run_id, res
+
+    def test_happy_path(self):
+        client, run_id, res = self.go([
+            resp([text("Starting."), use(1, "add_goal", text="Check the seed host", parent_goal_id=0),
+                  use(2, "inventory", intent="see inventory", goal_id=0, filter="all", page=0)]),
+            resp([use(3, "record_finding", goal_id=1, host="192.0.2.5", severity="critical",
+                      title="Open admin", evidence="from test"),
+                  use(4, "host_details", intent="x", goal_id=1, host="nope.example.com"),
+                  use(5, "finish", reason="done")]),
+            resp([text("# Report\nAll good.")], stop="end_turn"),
+        ])
+        self.assertEqual(res["status"], "done")
+        self.assertEqual(res["critical"], 1)
+        self.assertIn("# Report", res["summary"])
+        # kérés-paraméterek: fallback, betas, effort; az összefoglaló tool_choice none
+        first, last = client.calls[0], client.calls[-1]
+        self.assertEqual(first["fallbacks"], "default")
+        self.assertIn("server-side-fallback-2026-07-01", first["betas"])
+        self.assertEqual(first["output_config"], {"effort": "medium"})
+        self.assertEqual(last["tool_choice"], {"type": "none"})
+        # append-only: minden kérés üzenetlistája az előző bővítése
+        for a, b in zip(client.calls, client.calls[1:]):
+            self.assertEqual(b["messages"][:len(a["messages"])], a["messages"])
+            self.assertGreater(len(b["messages"]), len(a["messages"]))
+        # a hibás eszköz-eredmény is_error-ral megy vissza
+        tr = [c for c in client.calls[2]["messages"][-2]["content"] if isinstance(c, dict) and c.get("type") == "tool_result"]
+        self.assertTrue(any(c.get("is_error") for c in tr))
+        kinds = [e["kind"] for e in Store(self.db).events(run_id)]
+        for k in ("goal", "tool_call", "finding", "stop", "summary", "cost"):
+            self.assertIn(k, kinds)
+        run = Store(self.db).get_run(run_id)
+        self.assertEqual(run["status"], "done")
+        self.assertGreater(run["spent_usd"], 0)
+        self.assertEqual(self.db.hosts(run_id)[0]["ai_depth"], 0)
+
+    def test_budget_stop_still_summarizes(self):
+        big = (2_000_000, 0)                       # 2M input token Opus 5.5-ön = 8 USD > 92% of 5 USD
+        client, run_id, res = self.go([
+            resp([use(1, "inventory", intent="x", goal_id=0, filter="all", page=0)], tokens=big),
+            resp([text("Summary.")], stop="end_turn"),
+        ], budget_usd=5)
+        self.assertEqual((res["status"], res["reason"]), ("partial", "budget limit"))
+        self.assertEqual(res["summary"], "Summary.")
+        self.assertEqual(len(client.calls), 2)
+
+    def test_refusals_end_run(self):
+        ref = resp([], stop="refusal")
+        client, run_id, res = self.go([ref, ref, ref, resp([text("S")], stop="end_turn")])
+        self.assertEqual(res["status"], "partial")
+        self.assertIn("refusals", res["reason"])
+        self.assertEqual(sum(1 for e in Store(self.db).events(run_id) if e["kind"] == "refusal"), 3)
+
+    def test_tool_timeout_returns_error(self):
+        async def slow(ctx, name, args):
+            await asyncio.sleep(5)
+            return {"ok": True}
+        with mock.patch.object(ag, "TOOL_TIMEOUT", 0.2), mock.patch.object(ag.rtools, "run_tool", slow), \
+                mock.patch.object(ag.asyncio, "wait_for", _short_wait_for):
+            client, run_id, res = self.go([
+                resp([use(1, "port_scan", intent="x", goal_id=0, hosts=["192.0.2.5"], profile="service")]),
+                resp([use(2, "finish", reason="done")]),
+                resp([text("S")], stop="end_turn"),
+            ])
+        tr = client.calls[1]["messages"][-1]["content"][0]
+        self.assertTrue(tr["is_error"])
+        self.assertIn("time limit", tr["content"])
+        self.assertEqual(self.db.get_scan(run_id)["active_status"], "canceled")
+
+    def test_full_profile_disabled_by_default(self):
+        client, run_id, res = self.go([
+            resp([use(1, "port_scan", intent="x", goal_id=0, hosts=["192.0.2.5"], profile="full")]),
+            resp([use(2, "finish", reason="done")]),
+            resp([text("S")], stop="end_turn"),
+        ])
+        tr = client.calls[1]["messages"][-1]["content"][0]
+        self.assertIn("'full' is disabled", tr["content"])
+
+    def test_wrap_up_hint(self):
+        b = ag.Budget(10, 120)
+        b.spent = 8.5
+        self.assertGreaterEqual(b.frac(), ag.WRAP_AT)
+
+
+if __name__ == "__main__":
+    unittest.main()

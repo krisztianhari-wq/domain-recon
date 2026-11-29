@@ -1,0 +1,87 @@
+"""AI Recon futások és eseménynapló (ugyanabban az SQLite-ban, mint a scanek).
+
+ai_runs   – egy futás: seedek, modell, keret, elköltött összeg, állapot, összefoglaló, engedély-nyilatkozat.
+ai_events – minden lépés időrendben: goal | goal_closed | note | tool_call | finding | refusal | cost | stop | summary.
+            A `parent` egy korábbi esemény id-je (cél → eszközhívás → találat), ebből épül a felderítési gráf.
+"""
+from __future__ import annotations
+
+import json
+import time
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS ai_runs(
+  id            TEXT PRIMARY KEY,
+  scan_id       TEXT NOT NULL,
+  seeds         TEXT NOT NULL,       -- JSON lista
+  opts          TEXT NOT NULL,       -- JSON: max_depth, minutes, effort, …
+  status        TEXT NOT NULL,       -- running | done | partial | canceled | error
+  model         TEXT NOT NULL,
+  budget_usd    REAL NOT NULL,
+  spent_usd     REAL DEFAULT 0,
+  tokens        TEXT,                -- JSON: input/output/cache_read/cache_write összesen
+  authorization TEXT,                -- az indításkor elfogadott engedély-nyilatkozat szövege
+  critical      INTEGER DEFAULT 0,   -- kritikus találatok száma (értesítéshez)
+  started       INTEGER NOT NULL,
+  finished      INTEGER,
+  summary       TEXT,                -- angol vezetői összefoglaló (Markdown)
+  error         TEXT
+);
+CREATE TABLE IF NOT EXISTS ai_events(
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id  TEXT NOT NULL,
+  ts      INTEGER NOT NULL,
+  kind    TEXT NOT NULL,
+  parent  INTEGER,
+  payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ai_events_run ON ai_events(run_id, id);
+"""
+
+_RUN_FIELDS = {"status", "spent_usd", "tokens", "critical", "finished", "summary", "error"}
+
+
+class Store:
+    def __init__(self, db):
+        self.cx = db._cx
+        self.cx.executescript(SCHEMA)
+        self.cx.commit()
+
+    def create_run(self, run_id: str, scan_id: str, seeds: list[str], model: str, budget_usd: float,
+                   opts: dict, authorization: str) -> None:
+        self.cx.execute(
+            "INSERT INTO ai_runs(id,scan_id,seeds,opts,status,model,budget_usd,authorization,started) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (run_id, scan_id, json.dumps(seeds), json.dumps(opts), "running", model, budget_usd,
+             authorization, int(time.time())))
+        self.cx.commit()
+
+    def update_run(self, run_id: str, **fields) -> None:
+        bad = set(fields) - _RUN_FIELDS
+        if bad:
+            raise ValueError(f"unknown ai_runs fields: {bad}")
+        if "tokens" in fields:
+            fields["tokens"] = json.dumps(fields["tokens"])
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.cx.execute(f"UPDATE ai_runs SET {cols} WHERE id=?", (*fields.values(), run_id))  # nosec B608 – fix oszlopnevek
+        self.cx.commit()
+
+    def get_run(self, run_id: str) -> dict | None:
+        r = self.cx.execute("SELECT * FROM ai_runs WHERE id=?", (run_id,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        for k in ("seeds", "opts", "tokens"):
+            d[k] = json.loads(d[k]) if d.get(k) else None
+        return d
+
+    def event(self, run_id: str, kind: str, payload: dict, parent: int | None = None) -> int:
+        cur = self.cx.execute("INSERT INTO ai_events(run_id,ts,kind,parent,payload) VALUES(?,?,?,?,?)",
+                              (run_id, int(time.time()), kind, parent, json.dumps(payload, default=str)))
+        self.cx.commit()
+        return cur.lastrowid
+
+    def events(self, run_id: str, after: int = 0) -> list[dict]:
+        rows = self.cx.execute("SELECT * FROM ai_events WHERE run_id=? AND id>? ORDER BY id",
+                               (run_id, after)).fetchall()
+        return [{**dict(r), "payload": json.loads(r["payload"])} for r in rows]

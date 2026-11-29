@@ -139,7 +139,7 @@ class ToolsTest(unittest.TestCase):
         self.env.close()
 
     def tool(self, name, **args):
-        return run(tl.run_tool(self.env.ctx, name, {"intent": "test", **args}))
+        return run(tl.run_tool(self.env.ctx, name, {"intent": "test", "goal_id": 0, **args}))
 
     def test_schemas_are_strict(self):
         for t in tl.TOOLS:
@@ -147,6 +147,7 @@ class ToolsTest(unittest.TestCase):
             self.assertFalse(s["additionalProperties"])
             self.assertEqual(sorted(s["required"]), sorted(s["properties"]))
             self.assertIn("intent", s["required"])
+            self.assertIn("goal_id", s["required"])
 
     def test_inventory_filter(self):
         r = self.tool("inventory", filter="cdn_cloud", page=0)

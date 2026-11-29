@@ -127,7 +127,7 @@ SEO-fázis nincs az eszközök között (nem biztonsági, és sok kérés).
 
 1. **M1 – motor + eszközréteg (LLM nélkül) – KÉSZ (2026-11-29):** per-host fázisok, `add_hosts`, `tools.py`, `scope.py` CDN/felhő-
    listával, tesztek álkliensekkel. Klasszikus recon változatlan (tesztelve).
-2. **M2 – ügynök CLI-ből:** `python -m app.cli airecon <seed> --budget 10 --minutes 120`, költségmérő,
+2. **M2 – ügynök CLI-ből – kód kész (2026-11-29), éles mérés hátravan:** `python -m app.cli airecon <seed> --budget 10 --minutes 120`, költségmérő,
    leállás, elutasítás-kezelés, napló. Kipróbálás saját célpontokon (sadrobot.eu, labor). Itt mérjük ki az
    elutasítási arányt és a valódi költséget.
 3. **M3 – gráf, összefoglaló, diff, anonimizálás.**
