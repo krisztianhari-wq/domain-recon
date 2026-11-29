@@ -132,7 +132,7 @@ SEO-fázis nincs az eszközök között (nem biztonsági, és sok kérés).
    elutasítási arányt és a valódi költséget.
 3. **M3 – gráf, összefoglaló, diff, anonimizálás – KÉSZ (2026-11-29).** Értesítés: csak a felületen.
 4. **M4 – felület** (AI Recon menüpont, modern-dizájn).
-5. **M5 – sadrobot:** kulcs Docker secretként (`read -s`-es setup-szkript), telepítés, ellenőrzés.
+5. **M5 – sadrobot – KÉSZ (2026-11-29, v0.14.0, saját kulcs Docker secretként):** kulcs Docker secretként (`read -s`-es setup-szkript), telepítés, ellenőrzés.
 
 ## 6. Nyitott kérdések
 
