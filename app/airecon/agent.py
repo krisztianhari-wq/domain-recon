@@ -244,6 +244,11 @@ class Agent:
             self.log(f"finish: {args.get('reason')}")
             return {"ok": True}
         self.log(f"→ {name}: {args.get('intent', '')}")
+        # „épp ezen dolgozik” a felület ügynök-listájához (a tool_call csak a végén jön)
+        targets = [str(x) for k in ("hosts", "domains", "targets", "ips") for x in (args.get(k) or [])
+                   if isinstance(args.get(k), list)]
+        self._ev("tool_start", {"tool": name, "intent": args.get("intent"), "targets": targets[:12],
+                                "n_targets": len(targets)}, parent)
         limit = min(TOOL_TIMEOUT, self.budget.seconds_left())
         try:
             res = await asyncio.wait_for(rtools.run_tool(self.ctx, name, args), timeout=max(1.0, limit))
@@ -287,10 +292,10 @@ class Agent:
         self.delegated_usd += usd
         for h in hosts:
             self.claims[h] = name
-        ev = self._ev("delegate", {"to": name, "task": args.get("task"), "hosts": len(hosts),
+        ev = self._ev("delegate", {"to": name, "task": args.get("task"), "hosts": len(hosts), "host_list": hosts[:40],
                                    "budget_usd": round(usd, 3), "model": SUBAGENT_MODEL}, parent_ev)
         self.log(f"delegate → {name} ({len(hosts)} hosts, ${usd:.2f}): {args.get('task')}")
-        worker = None
+        worker, out = None, {"status": "error", "report": "sub-agent did not start"}
         try:
             async with self.sub_sem:
                 worker = Agent(self.ctx, self.store, self.run_id, self.client, model=SUBAGENT_MODEL,
@@ -303,6 +308,8 @@ class Agent:
             # a ki nem használt alagens-keret visszajár (a 60%-os korlát a ténylegesen elköltöttet számolja)
             spent = worker.budget.spent if worker else 0.0
             self.delegated_usd -= max(0.0, usd - spent)
+            self._ev("delegate_done", {"to": name, "status": out.get("status"), "spent_usd": round(spent, 4),
+                                       "report": str(out.get("report") or "")[:600]}, ev)
         return {"agent": name, **out}
 
     def _status(self) -> str:

@@ -46,6 +46,9 @@
       foot: "Csak engedélyezett célpontra · a futás költséggel jár",
       k: { goal: "CÉL", tool: "ESZKÖZ", note: "AI", find: "LELET", done: "KÉSZ", stop: "STOP", ref: "ELUTASÍTVA", sum: "RIPORT", deleg: "ALAGENS", dec: "DÖNTÉS" },
       f_all: "Mind", f_dec: "Döntések", next: "következik",
+      crew: (n, w) => `${n} ügynök · ${w} dolgozik`, lead: "TERVEZŐ", ag_st: { working: "dolgozik", thinking: "gondolkodik", done: "kész", error: "hiba" },
+      now: "Most", last: "Utoljára", report_w: "Jelentés", ag_tools: "hívás", ag_finds: "lelet", ag_goals: "cél nyitva / kész", hosts_n: "host",
+      dd_ok: "kész", dd_err: "hiba",
       lg_sub: "alagens",
       err: "Hiba", seeds_none: "Adj meg legalább egy domaint vagy nyilvános IP-t.",
     },
@@ -85,6 +88,9 @@
       foot: "Authorized targets only · runs cost money",
       k: { goal: "GOAL", tool: "TOOL", note: "AI", find: "FINDING", done: "DONE", stop: "STOP", ref: "REFUSED", sum: "REPORT", deleg: "SUB-AGENT", dec: "DECISION" },
       f_all: "All", f_dec: "Decisions", next: "next",
+      crew: (n, w) => `${n} agent${n > 1 ? "s" : ""} · ${w} working`, lead: "LEAD", ag_st: { working: "working", thinking: "thinking", done: "done", error: "error" },
+      now: "Now", last: "Last", report_w: "Report", ag_tools: "calls", ag_finds: "findings", ag_goals: "goals open / closed", hosts_n: "hosts",
+      dd_ok: "done", dd_err: "error",
       lg_sub: "sub-agent",
       err: "Error", seeds_none: "Give at least one domain or public IP.",
     },
@@ -366,6 +372,7 @@
         graphData = await api(`/api/ai/run/${id}/graph`);
         renderFlow(graphData, run.live);
       }
+      if (graphData) renderCrew(graphData.agents, run.live);
       renderRunHead();
       renderGauges();
       renderReport();
@@ -452,6 +459,7 @@
       case "refusal": k = t.k.ref; cls = "k-ref"; x = esc(p.category || "refusal"); break;
       case "stop": k = t.k.stop; cls = "k-stop"; x = esc(p.reason); break;
       case "summary": k = t.k.sum; cls = "k-done"; x = "✓"; break;
+      case "delegate_done": k = t.k.deleg; cls = "k-deleg"; x = `<b>${esc(p.to)}</b> — ${esc(p.status === "error" ? t.dd_err : t.dd_ok)} · ${usd(p.spent_usd)}`; break;
       case "delegate": k = t.k.deleg; cls = "k-deleg"; x = `<b>${esc(p.to)}</b> — ${esc(p.task)}<small>${esc(p.model)} · ${esc(p.hosts)} hosts · ${usd(p.budget_usd)}</small>`; break;
       default: return;   // cost: a mérő mutatja
     }
@@ -518,6 +526,45 @@
 
   // ---- felderítési folyamat: célok kártyán, alattuk a lépések és leletek időrendben, alagensek behúzva ----
   let openStep = null;
+  // eszköz → (kategória, ikon): felderítés / szkennelés / ellenőrzés / intel / leltár
+  const TOOLS = {
+    discover_subdomains: ["disc", "⌖"], dns_probe: ["disc", "⌁"], add_targets: ["disc", "+"], org_ip_lookup: ["disc", "⌗"],
+    related_domains: ["intel", "⇄"], code_search: ["intel", "‹›"], cloud_buckets: ["intel", "☁"], lookalike_domains: ["intel", "≈"],
+    port_scan: ["scan", "◎"], cve_check: ["check", "⚠"], exposed_tools: ["check", "◈"],
+    inventory: ["info", "☰"], host_details: ["info", "ⓘ"],
+  };
+
+  // ---- ügynökök: ki dolgozik, min, mennyiért ----
+  function renderCrew(list, live) {
+    const t = T(), box = $("#crew");
+    if (!list || !list.length || (list.length === 1 && !live && !list[0].tools)) { box.innerHTML = ""; return; }
+    const now = Date.now() / 1000;
+    const model = (m) => String(m || "").replace("claude-", "").replace(/-(\d)-(\d)$/, " $1.$2");
+    const state = (a) => (a.state === "working" && !a.running.length ? "thinking" : a.state);
+    const working = list.filter((a) => a.state === "working").length;
+    const tg = (r) => r.targets.length ? `<span class="tg">${r.targets.slice(0, 4).map((x) => `<code>${esc(x)}</code>`).join("")}${r.n_targets > 4 ? `<em>+${r.n_targets - 4}</em>` : ""}</span>` : "";
+    const run1 = (r) => { const [cat, ic] = TOOLS[r.tool] || ["info", "•"];
+      return `<li class="c-${cat}"><i>${esc(ic)}</i><b>${esc(r.tool)}</b><span class="el mono">${mmss(now - r.since)}</span><p>${esc(r.intent || "")}</p>${tg(r)}</li>`; };
+    const card = (a) => {
+      const st = state(a), budget = Number(a.budget_usd) || 0, pct = budget ? Math.min(100, (a.spent_usd / budget) * 100) : 0;
+      let body = "";
+      if (st === "working") body = `<div class="cw-k">${esc(t.now)}</div><ul class="cw-run">${a.running.map(run1).join("")}</ul>`;
+      else if (st === "thinking") body = `<div class="cw-k">${esc(t.ag_st.thinking)}…</div>${a.last_decision ? `<p class="cw-dec">${esc(a.last_decision.text)}</p>` : ""}`;
+      else if (a.report) body = `<div class="cw-k">${esc(t.report_w)}</div><p class="cw-rep">${esc(a.report)}</p>`;
+      else if (a.last_tool) body = `<div class="cw-k">${esc(t.last)}</div><p class="cw-rep"><b>${esc(a.last_tool.tool)}</b> — ${esc(a.last_tool.intent || "")}</p>`;
+      const hosts = a.host_count ? `<div class="cw-hosts"><span>${a.host_count} ${esc(t.hosts_n)}</span>${a.hosts.slice(0, 6).map((h) => `<code>${esc(h)}</code>`).join("")}${a.host_count > 6 ? `<em>+${a.host_count - 6}</em>` : ""}</div>` : "";
+      return `<article class="cw s-${st}${a.role === "lead" ? " is-lead" : ""}">
+        <header><span class="cw-n">${esc(a.role === "lead" ? t.lead : a.name)}</span><span class="cw-m">${esc(model(a.model))}</span><span class="cw-s"><i></i>${esc(t.ag_st[st] || st)}</span></header>
+        ${a.task ? `<p class="cw-task">${esc(a.task)}</p>` : ""}
+        ${hosts}${body}
+        <footer><span><b>${a.tools}</b> ${esc(t.ag_tools)}</span><span><b>${a.findings}</b> ${esc(t.ag_finds)}</span><span title="${esc(t.ag_goals)}"><b>${a.goals_open}/${a.goals_closed}</b> ${esc(t.lg_goal)}</span>
+          <span class="cw-usd mono">${usd(a.spent_usd)}${budget && a.role !== "lead" ? ` / ${usd(budget)}` : ""}</span></footer>
+        ${budget && a.role !== "lead" ? `<div class="cw-bar"><i style="width:${pct.toFixed(1)}%"></i></div>` : ""}
+      </article>`;
+    };
+    box.innerHTML = `<div class="crew-h mono">${esc(t.crew(list.length, working))}</div><div class="crew-g">${list.map(card).join("")}</div>`;
+  }
+
   function renderFlow(g, live) {
     const t = T(), box = $("#flow");
     const byId = new Map(g.nodes.map((n) => [n.id, n]));
@@ -533,13 +580,6 @@
       if (kv.prefix_total) return `${kv.prefix_total} prefix`;
       if (kv.total) return `${kv.total} host`;
       return "";
-    };
-    // eszköz → (kategória, ikon): felderítés / szkennelés / ellenőrzés / intel / leltár
-    const TOOLS = {
-      discover_subdomains: ["disc", "⌖"], dns_probe: ["disc", "⌁"], add_targets: ["disc", "+"], org_ip_lookup: ["disc", "⌗"],
-      related_domains: ["intel", "⇄"], code_search: ["intel", "‹›"], cloud_buckets: ["intel", "☁"], lookalike_domains: ["intel", "≈"],
-      port_scan: ["scan", "◎"], cve_check: ["check", "⚠"], exposed_tools: ["check", "◈"],
-      inventory: ["info", "☰"], host_details: ["info", "ⓘ"],
     };
     const chip = (n) => {
       const tool = String(n.label).split(":")[0], b = brief(n), [cat, ic] = TOOLS[tool] || ["info", "•"];

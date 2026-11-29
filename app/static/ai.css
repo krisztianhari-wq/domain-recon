@@ -335,3 +335,44 @@ body.ai a { color: var(--ai-accent); }
 @media (prefers-reduced-motion: reduce) {
   .sp-ring.active, .sp-h.fresh, .st.latest::after, .fdr.critical, .flow > .fg.is-live::before, .fg, .launch-btn .pulse, .state.running::before, .cursor, .live i, .fl, .wait .spin { animation: none !important; }
 }
+
+/* ---- ügynökök (crew): ki dolgozik, min ---- */
+.crew:empty { display: none; }
+.crew { margin-bottom: 16px; }
+.crew-h { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--ai-muted); margin-bottom: 8px; }
+.crew-g { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 10px; }
+.cw { --c: var(--ai-accent); position: relative; display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 11px 12px 10px; border-radius: 12px;
+  border: 1px solid var(--ai-line); border-left: 3px solid var(--c); background: color-mix(in srgb, var(--ai-panel-solid) 60%, transparent); }
+.cw.is-lead { --c: var(--ai-accent-2); }
+.cw.s-done, .cw.s-error { opacity: .72; }
+.cw.s-error { --c: var(--ai-bad); }
+.cw header { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cw-n { font: 700 12px var(--ai-display); letter-spacing: .1em; color: var(--c); }
+.cw-m { font: 500 11px var(--ai-mono); color: var(--ai-muted); }
+.cw-s { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font: 600 10.5px var(--ai-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--ai-muted); white-space: nowrap; }
+.cw-s i { width: 7px; height: 7px; border-radius: 50%; background: var(--ai-muted); }
+.s-working .cw-s { color: var(--ai-ok); } .s-working .cw-s i { background: var(--ai-ok); box-shadow: 0 0 8px var(--ai-ok); animation: cwp 1.4s ease-in-out infinite; }
+.s-thinking .cw-s { color: var(--ai-accent-2); } .s-thinking .cw-s i { background: var(--ai-accent-2); animation: cwp 1.4s ease-in-out infinite; }
+.s-error .cw-s { color: var(--ai-bad); } .s-error .cw-s i { background: var(--ai-bad); }
+@keyframes cwp { 50% { opacity: .3; } }
+.cw-task { margin: 0; font-size: 12.5px; color: var(--ai-text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cw-hosts, .cw-run .tg { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 11px; color: var(--ai-muted); }
+.cw-hosts > span { margin-right: 2px; }
+.cw code, .cw-run code { font: 500 10.5px var(--ai-mono); padding: 1px 5px; border-radius: 4px; background: var(--ai-accent-soft); color: var(--ai-text-2); overflow-wrap: anywhere; }
+.cw em { font: 500 10.5px var(--ai-mono); font-style: normal; color: var(--ai-muted); }
+.cw-k { font: 600 10px var(--ai-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ai-muted); }
+.cw-run { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.cw-run li { --t: var(--ai-accent); display: grid; grid-template-columns: 20px 1fr auto; column-gap: 6px; align-items: center; min-width: 0; }
+.cw-run li.c-scan { --t: var(--ai-accent-2); } .cw-run li.c-check { --t: var(--ai-warn); } .cw-run li.c-intel { --t: var(--ai-ok); } .cw-run li.c-info { --t: var(--ai-info); }
+.cw-run li i { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-style: normal; font-size: 11px; color: var(--t); border: 1px solid var(--t); }
+.cw-run li b { font: 600 12px var(--ai-mono); color: var(--t); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cw-run li .el { font-size: 11px; color: var(--ai-muted); }
+.cw-run li p, .cw-run li .tg { grid-column: 2 / -1; margin: 0; font-size: 12px; color: var(--ai-text-2); }
+.cw-dec, .cw-rep { margin: 0; font-size: 12px; color: var(--ai-text-2); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.cw-dec { font-style: italic; }
+.cw footer { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--ai-muted); padding-top: 6px; border-top: 1px dashed var(--ai-line); }
+.cw footer b { color: var(--ai-text); font-weight: 600; }
+.cw-usd { margin-left: auto; color: var(--ai-text-2); }
+.cw-bar { height: 3px; border-radius: 2px; background: var(--ai-line); overflow: hidden; }
+.cw-bar i { display: block; height: 100%; background: var(--c); }
+@media (prefers-reduced-motion: reduce) { .cw-s i { animation: none !important; } }

@@ -61,7 +61,8 @@ class WebTest(unittest.TestCase):
         self.assertEqual(started["model"], "claude-opus-5-5")             # alapértelmezés
         ids = [x["id"] for x in self.c.get("/api/ai/runs").json()]
         self.assertIn(rid, ids)
-        self.assertEqual(self.c.get(f"/api/ai/run/{rid}/graph").json(), {"nodes": [], "edges": []})
+        g = self.c.get(f"/api/ai/run/{rid}/graph").json()
+        self.assertEqual((g["nodes"], g["edges"], [a["name"] for a in g["agents"]]), ([], [], ["main"]))
         self.assertEqual(self.c.post(f"/api/ai/run/{rid}/stop").status_code, 409)
 
     def test_model_choice(self):
