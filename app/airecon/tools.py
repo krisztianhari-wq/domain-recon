@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 
 from app import engine as _engine
 from app import orgip
@@ -55,54 +56,54 @@ _HOSTS = {"type": "array", "items": {"type": "string"}, "description": f"Hostnam
 _FROM = {"type": "string", "description": "Inventory host whose data led you to this target; empty string if it comes from the seed."}
 
 TOOLS = [
-    {"name": "inventory", "strict": True,
+    {"name": "inventory",
      "description": "List the current inventory compactly: host, IPs, ASN/org, alive, open ports, finding counts, "
                     "expansion depth, and whether its IPs are CDN/cloud (not port-scanned). Paged by 100.",
      "input_schema": _schema({
          "filter": {"type": "string", "enum": ["all", "alive", "unscanned", "findings", "cdn_cloud"]},
          "page": {"type": "integer", "description": "0-based page number."}})},
-    {"name": "host_details", "strict": True,
+    {"name": "host_details",
      "description": "Full record of one inventory host: DNS, IPs with ASN/org, ports with fingerprints, TLS, "
                     "exposure/CVE/exposed-tool findings.",
      "input_schema": _schema({"host": {"type": "string"}})},
-    {"name": "discover_subdomains", "strict": True,
+    {"name": "discover_subdomains",
      "description": "Passive subdomain discovery (certificate transparency + passive sources, wildcard check) for "
                     "the given domains; new hosts are resolved, enriched and added to the inventory.",
      "input_schema": _schema({"domains": {"type": "array", "items": {"type": "string"}}, "from_host": _FROM})},
-    {"name": "dns_probe", "strict": True,
+    {"name": "dns_probe",
      "description": "Resolve ~130 common subdomain names (www, api, app, admin, dev, staging, vpn, mail, ...) under the "
                     "given domains. Use it when certificate-transparency discovery finds little, e.g. because the "
                     "domain only uses a wildcard certificate. Wildcard DNS answers are filtered out; found hosts "
                     "are added to the inventory. DNS queries only.",
      "input_schema": _schema({"domains": {"type": "array", "items": {"type": "string"}}, "from_host": _FROM})},
-    {"name": "lookalike_domains", "strict": True,
+    {"name": "lookalike_domains",
      "description": "Find registered lookalike / typosquat domains of a domain (omission, swap, homoglyph, TLD swap, ...) "
                     "with DNS only. These domains belong to third parties: report them as brand / phishing risk, never "
                     "scan or add them to the inventory.",
      "input_schema": _schema({"domain": {"type": "string"}})},
-    {"name": "cloud_buckets", "strict": True,
+    {"name": "cloud_buckets",
      "description": "Check public cloud storage names derived from the organization (AWS S3, Google Cloud Storage, Azure Blob): "
                     "exists / private / publicly listable. The seed domain's name is always used; add other names such as the "
                     "company or product name. No object is downloaded. A name match does not prove ownership.",
      "input_schema": _schema({"keywords": {"type": "array", "items": {"type": "string"}}})},
-    {"name": "code_search", "strict": True,
+    {"name": "code_search",
      "description": "Search public code on GitHub for the domain: repositories that mention it, hostnames found there "
                     "(leads for discover/add_targets) and masked secret patterns. Never test a found credential.",
      "input_schema": _schema({"domain": {"type": "string"}})},
-    {"name": "related_domains", "strict": True,
+    {"name": "related_domains",
      "description": "Find domains likely related to the organization: other domains on its own name servers, domains "
                     "sharing its certificates, and other domains in the inventory's TLS certificates. Related is not "
                     "owned: check (e.g. discover_subdomains, whois-like naming) before treating one as in scope.",
      "input_schema": _schema({"domain": {"type": "string"}})},
-    {"name": "org_ip_lookup", "strict": True,
+    {"name": "org_ip_lookup",
      "description": "Look up registered and BGP-announced IP ranges for a company name, ASN (AS1234) or domain "
                     "(RIPE, ARIN, RIPEstat, PeeringDB). Read-only: nothing is added to the inventory.",
      "input_schema": _schema({"query": {"type": "string"}})},
-    {"name": "add_targets", "strict": True,
+    {"name": "add_targets",
      "description": f"Add hosts, IPs or CIDRs (up to {MAX_CIDR_ADDRS} addresses each) to the inventory. They are "
                     "resolved and enriched, not scanned.",
      "input_schema": _schema({"targets": {"type": "array", "items": {"type": "string"}}, "from_host": _FROM})},
-    {"name": "port_scan", "strict": True,
+    {"name": "port_scan",
      "description": "Active phase on the given hosts: TCP-connect port scan, HTTP/TLS/banner fingerprint, exposure "
                     "and app-hygiene checks (GET only), followed automatically by the version-based CVE check "
                     "on all given hosts. IPs of CDNs and large clouds are skipped by policy (no port scan). "
@@ -110,12 +111,12 @@ TOOLS = [
                     f"'full' (1-65535) can take hours per filtered host: only if the run allows it, max "
                     f"{MAX_FULL_SCAN_HOSTS} hosts per call.",
      "input_schema": _schema({"hosts": _HOSTS, "profile": {"type": "string", "enum": ["service", "common", "full"]}})},
-    {"name": "cve_check", "strict": True,
+    {"name": "cve_check",
      "description": "Known-CVE check on the given hosts from version headers, fingerprints and service banners "
                     "(banners need a prior port_scan). Version-based, no exploitation. port_scan already runs it; "
                     "use this for hosts that were not port-scanned.",
      "input_schema": _schema({"hosts": _HOSTS})},
-    {"name": "exposed_tools", "strict": True,
+    {"name": "exposed_tools",
      "description": "Identify exposed AI, low-code and monitoring tools (Ollama, Open WebUI, Flowise, Langflow, n8n, "
                     "Grafana, Prometheus, Portainer, ...) on the given hosts: version, open access, known CVEs.",
      "input_schema": _schema({"hosts": _HOSTS})},
@@ -398,9 +399,25 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:
     if not h:
         return {"error": f"unknown tool '{name}'"}
     spec = next(t for t in TOOLS if t["name"] == name)["input_schema"]
-    missing = [k for k in spec["required"] if k not in (args or {})]
+    args = dict(args or {})
+    missing = [k for k in spec["required"] if k not in args]
     if missing:
         return {"error": f"missing arguments: {', '.join(missing)}"}
+    # A recon-eszközök nem „strict” sémájúak (sok strict eszköz túl nagy nyelvtant ad az API-nak), ezért itt igazítjuk:
+    # lista helyett kapott szöveg → egyelemű lista, szám helyett szöveg → szám, ismeretlen enum → hiba.
+    for k, sch in spec["properties"].items():
+        v = args.get(k)
+        if sch.get("type") == "array" and isinstance(v, str):
+            args[k] = [x for x in re.split(r"[\s,;]+", v) if x]
+        elif sch.get("type") == "integer" and not isinstance(v, int):
+            try:
+                args[k] = int(v)
+            except (TypeError, ValueError):
+                return {"error": f"argument {k} must be an integer"}
+        elif sch.get("type") == "string" and not isinstance(v, str):
+            args[k] = "" if v is None else str(v)
+        if "enum" in sch and args[k] not in sch["enum"]:
+            return {"error": f"argument {k} must be one of {', '.join(sch['enum'])}"}
     try:
         return await h(ctx, args)
     except _engine.Cancelled:

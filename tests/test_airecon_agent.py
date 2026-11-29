@@ -166,6 +166,10 @@ class AgentTest(unittest.TestCase):
         trs = [c for c in client.calls[1]["messages"][-1]["content"] if isinstance(c, dict) and c.get("type") == "tool_result"]
         self.assertEqual([c["tool_use_id"] for c in trs], ["tu1", "tu2", "tu3"])   # sorrend megmarad
 
+    def test_few_strict_tools(self):
+        # 2026-11-29: 21 strict eszköznél az API 400-at adott („compiled grammar is too large”)
+        self.assertLessEqual(sum(1 for t in ag.ALL_TOOLS if t.get("strict")), 6)
+
     def test_wrap_up_hint(self):
         b = ag.Budget(10, 120)
         b.spent = 8.5

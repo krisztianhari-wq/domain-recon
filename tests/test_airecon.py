@@ -142,7 +142,9 @@ class ToolsTest(unittest.TestCase):
     def tool(self, name, **args):
         return run(tl.run_tool(self.env.ctx, name, {"intent": "test", "goal_id": 0, **args}))
 
-    def test_schemas_are_strict(self):
+    def test_schemas_are_closed_and_not_strict(self):
+        # a recon-eszközök nem strict-ek (az API túl nagynak találta a nyelvtant 21 strict eszköznél)
+        self.assertFalse(any(t.get("strict") for t in tl.TOOLS))
         for t in tl.TOOLS:
             s = t["input_schema"]
             self.assertFalse(s["additionalProperties"])
@@ -279,6 +281,20 @@ class PhaseResultTest(unittest.TestCase):
         self.assertLess(len(json.dumps(r)), 20000)                                 # befér az ügynök korlátjába
         if r.get("more_detailed"):
             self.assertIn("host_details", r["note"])
+
+
+class ArgCoercionTest(unittest.TestCase):
+    def setUp(self):
+        self.env = _Env()
+
+    def tearDown(self):
+        self.env.close()
+
+    def test_string_to_list_and_enum(self):
+        r = run(tl.run_tool(self.env.ctx, "inventory", {"intent": "x", "goal_id": "0", "filter": "bogus", "page": "0"}))
+        self.assertIn("must be one of", r["error"])
+        r = run(tl.run_tool(self.env.ctx, "inventory", {"intent": "x", "goal_id": "0", "filter": "all", "page": "0"}))
+        self.assertEqual(r["total"], 3)
 
 
 if __name__ == "__main__":
