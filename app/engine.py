@@ -240,41 +240,8 @@ class Engine:
         _ENGINES[self.id] = self
         try:
             bases = [b for b in self.target_hosts if b]
-            existing = {h["host"] for h in self.db.hosts(self.id)}
-            all_cand: set[str] = set()
-            wildcards: set[str] = set()
-            total_b = len(bases)
-            done_b = 0
-            bsem = asyncio.Semaphore(8)      # párhuzamos felderítés domainenként
-            async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=True) as client:
-                async def enum_one(base: str):
-                    nonlocal done_b
-                    self._check()
-                    try:   # a sources.gather forrásonként már időkorlátos (crt.sh ~40s), ezért itt nincs külön wait_for
-                        (hosts, _hint), wc = await asyncio.gather(
-                            sources.gather(base, client), enrich.detect_wildcard(base))
-                    except Exception:  # noqa: BLE001  – forráshiba: ezt a domaint kihagyjuk
-                        hosts, wc = [], []
-                    wildcards.update(wc)
-                    for h in hosts:
-                        if h == base or h.endswith("." + base):
-                            all_cand.add(h)
-                    done_b += 1
-                    self.db.set_sub_progress(self.id, "enumerate", done_b, total_b)
-
-                async def guarded(base: str):
-                    async with bsem:
-                        await enum_one(base)
-                await asyncio.gather(*(guarded(b) for b in bases))
-            room = max(0, self.max_hosts - len(existing))
-            new = sorted(all_cand - existing)[:room]
-            if len(all_cand - existing) > room:
-                self.db.set_note(self.id, f"{len(all_cand)} aldomén-jelölt → az első {room} új feldolgozva (RECON_MAX_HOSTS).")
-            if wildcards:
-                self.db.set_wildcard(self.id, sorted(wildcards))
-            self.db.set_sub_progress(self.id, "resolve", 0, len(new))
-            resolved = await self._resolve_all(new, wildcards, extra={"from_sub": True})   # új hostok megjelölése
-            await self._enrich(resolved)
+            resolved = await self._discover(bases, {"from_sub": True},
+                                            progress=lambda st, d, t: self.db.set_sub_progress(self.id, st, d, t))
             hosts_now = self.db.hosts(self.id)
             live = sum(1 for h in hosts_now if h.get("alive"))
             self.db.set_counts(self.id, len(hosts_now), live,
@@ -288,6 +255,89 @@ class Engine:
             self.db.set_status(self.id, "done", sub_status="error", error=f"{e.__class__.__name__}: {e}"[:300])
         finally:
             _ENGINES.pop(self.id, None)
+
+    async def _discover(self, bases: list[str], extra: dict | None = None, progress=None) -> dict[str, dict]:
+        """CT-alapú aldomén-felderítés a megadott domainekre (sources.gather + wildcard), az ÚJ hostok
+        feloldása + gazdagítása a leltárba (`extra` mezőkkel). Cap: RECON_MAX_HOSTS. -> az új hostok."""
+        progress = progress or (lambda st, d, t: None)
+        existing = {h["host"] for h in self.db.hosts(self.id)}
+        all_cand: set[str] = set()
+        wildcards: set[str] = set()
+        total_b = len(bases)
+        done_b = 0
+        bsem = asyncio.Semaphore(8)      # párhuzamos felderítés domainenként
+        async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=True) as client:
+            async def enum_one(base: str):
+                nonlocal done_b
+                self._check()
+                try:   # a sources.gather forrásonként már időkorlátos (crt.sh ~40s), ezért itt nincs külön wait_for
+                    (hosts, _hint), wc = await asyncio.gather(
+                        sources.gather(base, client), enrich.detect_wildcard(base))
+                except Exception:  # noqa: BLE001  – forráshiba: ezt a domaint kihagyjuk
+                    hosts, wc = [], []
+                wildcards.update(wc)
+                all_cand.add(base)
+                for h in hosts:
+                    if h == base or h.endswith("." + base):
+                        all_cand.add(h)
+                done_b += 1
+                progress("enumerate", done_b, total_b)
+
+            async def guarded(base: str):
+                async with bsem:
+                    await enum_one(base)
+            await asyncio.gather(*(guarded(b) for b in bases))
+        room = max(0, self.max_hosts - len(existing))
+        new = sorted(all_cand - existing)[:room]
+        if len(all_cand - existing) > room:
+            self.db.set_note(self.id, f"{len(all_cand)} aldomén-jelölt → az első {room} új feldolgozva (RECON_MAX_HOSTS).")
+        if wildcards:
+            self.db.set_wildcard(self.id, sorted(set(self.db.get_scan(self.id).get("wildcard") or []) | wildcards))
+        progress("resolve", 0, len(new))
+        resolved = await self._resolve_all(new, wildcards, extra=extra)   # új hostok megjelölése
+        await self._enrich(resolved)
+        return resolved
+
+    async def add_hosts(self, hosts: list[str], ips: list[str] = (), extra: dict | None = None) -> dict:
+        """Új célok közvetlen felvétele a leltárba (AI Recon): a hostnevek feloldása, az IP-k ip-hostként,
+        PTR + ASN gazdagítás. Ami már bent van, kimarad. Cap: RECON_MAX_HOSTS. Nem dob kifelé (Cancelled-en kívül).
+        -> {"added": [...], "skipped": [{"target", "reason"}]}"""
+        inv = self.db.hosts(self.id)
+        existing = {h["host"] for h in inv}
+        ip_owner = {ip: h["host"] for h in inv for ip in h.get("ips") or []}
+        room = max(0, self.max_hosts - len(existing))
+        skipped = []
+        want: list[str] = []
+        for t in list(hosts) + list(ips):
+            t = (t or "").strip().lower().rstrip(".")
+            if not t or t in existing or t in want:
+                skipped.append({"target": t, "reason": "already in inventory" if t else "empty"})
+            elif t in ip_owner:
+                skipped.append({"target": t, "reason": f"already covered by host {ip_owner[t]}"})
+            elif len(want) >= room:
+                skipped.append({"target": t, "reason": "host limit (RECON_MAX_HOSTS)"})
+            else:
+                want.append(t)
+        ip_set = set(ips)
+        resolved: dict[str, dict] = {}
+        for ip in [t for t in want if t in ip_set]:
+            pub = is_public(ip)
+            info = {"ips": [ip], "public_ips": [ip] if pub else [], "cname": None,
+                    "v4": [ip] if ":" not in ip else [], "v6": [ip] if ":" in ip else [],
+                    "ips_info": [], "ip_target": True, **(extra or {})}
+            resolved[ip] = info
+            self.db.upsert_host(self.id, ip, {**info, "alive": True, "wildcard": False, "ports": [], "scanned": False})
+        names = [t for t in want if t not in ip_set]
+        res2 = await self._resolve_all(names, set(), extra=extra)
+        for n in names:
+            if n not in res2:
+                skipped.append({"target": n, "reason": "does not resolve"})
+        resolved.update(res2)
+        await self._enrich(resolved)
+        hosts_now = self.db.hosts(self.id)
+        self.db.set_counts(self.id, len(hosts_now), sum(1 for h in hosts_now if h.get("alive")),
+                           sum(len(h.get("ports", [])) for h in hosts_now))
+        return {"added": sorted(resolved), "skipped": skipped}
 
     async def _resolve_all(self, hosts: list[str], wildcard: set, extra: dict | None = None) -> dict[str, dict]:
         out: dict[str, dict] = {}
@@ -373,14 +423,18 @@ class Engine:
                 self.db.upsert_host(self.id, h, rec)
 
     # ============================ AKTÍV ============================
-    async def run_active(self):
+    async def run_active(self, hosts: list[str] | None = None, ip_allowed=None):
+        """Aktív fázis. `hosts` = csak ezekre (None = az egész leltár); `ip_allowed(ip, host_dict) -> bool`
+        további IP-szűrő a portscanhez (AI Recon: CDN/felhő-IP kihagyása)."""
+        only = set(hosts) if hosts is not None else None
         self.db.set_status(self.id, "done", active_status="running")   # a passzív kész marad; az aktív külön állapot
         self.db.set_active_progress(self.id, "scan", 0, 0)
         _ENGINES[self.id] = self
         try:
-            hosts = {h["host"]: h for h in self.db.hosts(self.id)}
-            targets = [(h, d) for h, d in hosts.items()
-                       if any(scannable(ip, self.allow_private) for ip in d.get("ips", []))]
+            inv = {h["host"]: h for h in self.db.hosts(self.id)}
+            ok = lambda ip, d: scannable(ip, self.allow_private) and (ip_allowed is None or ip_allowed(ip, d))  # noqa: E731
+            targets = [(h, d) for h, d in inv.items()
+                       if (only is None or h in only) and any(ok(ip, d) for ip in d.get("ips", []))]
             total = len(targets)
             self.db.set_active_progress(self.id, "scan", 0, total)
             sem = asyncio.Semaphore(self.hc)
@@ -391,7 +445,7 @@ class Engine:
                     nonlocal done
                     async with sem:
                         self._check()
-                        ips = [ip for ip in d.get("ips", []) if scannable(ip, self.allow_private)]
+                        ips = [ip for ip in d.get("ips", []) if ok(ip, d)]
                         ports_out = await self._scan_host(host, ips) if self.do_ports else []
                         d["ports"] = ports_out
                         d["scanned"] = True
@@ -438,7 +492,7 @@ class Engine:
                 await asyncio.gather(*(one(h, d) for h, d in targets))
 
                 # opcionális DNS-brute (aktív: nagy volumen) – csak egyetlen domain célpontnál értelmes
-                if self.brute and self.target_kind == "domain":
+                if self.brute and self.target_kind == "domain" and only is None:
                     await self._brute(client)
             self.db.set_active_progress(self.id, "done", 1, 1)
             self.db.set_status(self.id, "done", active_status="done")
@@ -545,15 +599,16 @@ class Engine:
             self.db.upsert_host(self.id, h, rec)
 
     # ============================ CVE (külön indítható) ============================
-    async def run_cve(self):
+    async def run_cve(self, hosts: list[str] | None = None):
         """Önálló fázis: az élő hostokon könnyű HTTP-fejléc-lekérés → termék+verzió → ismert kritikus CVE.
         Verzió-alapú, NEM kihasználás (GET-only, fejléc). Nem igényli az aktív portscant."""
         self.db.set_status(self.id, "done", cve_status="running")   # a passzív/aktív állapot marad
         self.db.set_cve_progress(self.id, "cve", 0, 0)
         _ENGINES[self.id] = self
         try:
-            hosts = {h["host"]: h for h in self.db.hosts(self.id)}
-            targets = [(h, d) for h, d in hosts.items() if d.get("alive")]
+            only = set(hosts) if hosts is not None else None
+            inv = {h["host"]: h for h in self.db.hosts(self.id)}
+            targets = [(h, d) for h, d in inv.items() if d.get("alive") and (only is None or h in only)]
             total = len(targets)
             self.db.set_cve_progress(self.id, "cve", 0, total)
             sem = asyncio.Semaphore(self.hc)
@@ -602,7 +657,7 @@ class Engine:
             pass
         return findings
 
-    async def run_svc(self):
+    async def run_svc(self, hosts: list[str] | None = None):
         """Önálló fázis: az élő hostokon kitett AI / low-code és monitoring eszközök felismerése
         (Flowise, Langflow, n8n, Open WebUI, Ollama, Grafana, Cacti, …) → termék + verzió + auth-állapot
         + ismert sebezhető verzió. GET-only, NEM kihasználás; nem igényli az aktív portscant."""
@@ -610,8 +665,9 @@ class Engine:
         self.db.set_svc_progress(self.id, "svc", 0, 0)
         _ENGINES[self.id] = self
         try:
-            hosts = {h["host"]: h for h in self.db.hosts(self.id)}
-            targets = [(h, d) for h, d in hosts.items() if d.get("alive")]
+            only = set(hosts) if hosts is not None else None
+            inv = {h["host"]: h for h in self.db.hosts(self.id)}
+            targets = [(h, d) for h, d in inv.items() if d.get("alive") and (only is None or h in only)]
             total = len(targets)
             self.db.set_svc_progress(self.id, "svc", 0, total)
             sem = asyncio.Semaphore(self.hc)

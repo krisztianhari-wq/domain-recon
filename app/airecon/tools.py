@@ -1,0 +1,290 @@
+"""AI Recon eszközréteg: az ügynök által hívható eszközök sémája és végrehajtása.
+
+Minden eszköz a meglévő motor (engine.Engine) fázisait hívja, ugyanazokkal a GET-only / TCP-connect
+ellenőrzésekkel, mint a klasszikus recon. Nincs shell, nincs szabad HTTP-kérés. A hatókört (`scope.py`)
+itt kényszerítjük ki: az ügynök kérése elutasítva jön vissza, ha sérti a szabályt.
+
+`TOOLS` = az API-nak küldött eszközlista (fix sorrend → prompt cache), `run_tool()` = végrehajtás.
+Az eredmény mindig JSON-szerializálható dict; hiba esetén {"error": "..."} (az ügynök eszközhibaként kapja).
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+
+from app import engine as _engine
+from app import orgip
+from app.airecon.scope import Scope, ip_class, may_portscan, normalize_target
+
+MAX_HOSTS_PER_CALL = 50
+MAX_FULL_SCAN_HOSTS = 20
+MAX_CIDR_ADDRS = 256
+PAGE = 100
+_DETAIL_CAP = 12000
+
+
+class ToolContext:
+    """Egy futás közös állapota: DB, a scan-rekord, a hatókör és a motor-opciók."""
+
+    def __init__(self, db, scan_id: str, scope: Scope, opts: dict | None = None):
+        self.db = db
+        self.scan_id = scan_id
+        self.scope = scope
+        self.opts = opts or {}
+
+    def engine(self, **override) -> _engine.Engine:
+        s = self.db.get_scan(self.scan_id)
+        return _engine.Engine(self.db, self.scan_id, s["domain"], {**(s.get("opts") or {}), **self.opts, **override})
+
+    def host(self, name: str) -> dict | None:
+        for h in self.db.hosts(self.scan_id):
+            if h["host"] == name:
+                return h
+        return None
+
+
+# ------------------------------- sémák -------------------------------
+def _schema(props: dict) -> dict:
+    props = {"intent": {"type": "string", "description": "One sentence: why you call this tool now."}, **props}
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+_HOSTS = {"type": "array", "items": {"type": "string"}, "description": f"Hostnames from the inventory (max {MAX_HOSTS_PER_CALL})."}
+_FROM = {"type": "string", "description": "Inventory host whose data led you to this target; empty string if it comes from the seed."}
+
+TOOLS = [
+    {"name": "inventory", "strict": True,
+     "description": "List the current inventory compactly: host, IPs, ASN/org, alive, open ports, finding counts, "
+                    "expansion depth, and whether its IPs are CDN/cloud (not port-scanned). Paged by 100.",
+     "input_schema": _schema({
+         "filter": {"type": "string", "enum": ["all", "alive", "unscanned", "findings", "cdn_cloud"]},
+         "page": {"type": "integer", "description": "0-based page number."}})},
+    {"name": "host_details", "strict": True,
+     "description": "Full record of one inventory host: DNS, IPs with ASN/org, ports with fingerprints, TLS, "
+                    "exposure/CVE/exposed-tool findings.",
+     "input_schema": _schema({"host": {"type": "string"}})},
+    {"name": "discover_subdomains", "strict": True,
+     "description": "Passive subdomain discovery (certificate transparency + passive sources, wildcard check) for "
+                    "the given domains; new hosts are resolved, enriched and added to the inventory.",
+     "input_schema": _schema({"domains": {"type": "array", "items": {"type": "string"}}, "from_host": _FROM})},
+    {"name": "org_ip_lookup", "strict": True,
+     "description": "Look up registered and BGP-announced IP ranges for a company name, ASN (AS1234) or domain "
+                    "(RIPE, ARIN, RIPEstat, PeeringDB). Read-only: nothing is added to the inventory.",
+     "input_schema": _schema({"query": {"type": "string"}})},
+    {"name": "add_targets", "strict": True,
+     "description": f"Add hosts, IPs or CIDRs (up to {MAX_CIDR_ADDRS} addresses each) to the inventory. They are "
+                    "resolved and enriched, not scanned.",
+     "input_schema": _schema({"targets": {"type": "array", "items": {"type": "string"}}, "from_host": _FROM})},
+    {"name": "port_scan", "strict": True,
+     "description": "Active phase on the given hosts: TCP-connect port scan, HTTP/TLS/banner fingerprint, exposure "
+                    "and app-hygiene checks (GET only). IPs of CDNs and large clouds are skipped by policy. "
+                    f"Profile 'full' (1-65535) is limited to {MAX_FULL_SCAN_HOSTS} hosts per call.",
+     "input_schema": _schema({"hosts": _HOSTS, "profile": {"type": "string", "enum": ["service", "common", "full"]}})},
+    {"name": "cve_check", "strict": True,
+     "description": "Known-CVE check on the given hosts from version headers, fingerprints and service banners "
+                    "(banners need a prior port_scan). Version-based, no exploitation.",
+     "input_schema": _schema({"hosts": _HOSTS})},
+    {"name": "exposed_tools", "strict": True,
+     "description": "Identify exposed AI, low-code and monitoring tools (Ollama, Open WebUI, Flowise, Langflow, n8n, "
+                    "Grafana, Prometheus, Portainer, ...) on the given hosts: version, open access, known CVEs.",
+     "input_schema": _schema({"hosts": _HOSTS})},
+]
+TOOL_NAMES = [t["name"] for t in TOOLS]
+
+
+# ------------------------------- segédek -------------------------------
+def _findings(d: dict) -> list[dict]:
+    out = []
+    for kind in ("vuln", "cve", "svc"):
+        for f in d.get(kind) or []:
+            out.append({"kind": kind, "id": f.get("id"), "severity": f.get("severity"),
+                        "title": f.get("title_en") or f.get("title"), "cve": f.get("cve")})
+    return out
+
+
+def _cdn(d: dict) -> str | None:
+    ips = d.get("ips") or []
+    cls = [ip_class(ip, d) for ip in ips]
+    if ips and all(cls):
+        return ", ".join(sorted({f"{c[0]}:{c[1]}" for c in cls}))
+    return None
+
+
+def _row(d: dict) -> dict:
+    info = (d.get("ips_info") or [{}])[0] or {}
+    return {"host": d["host"], "ips": (d.get("ips") or [])[:3], "asn": info.get("asn"), "org": info.get("org"),
+            "alive": bool(d.get("alive")), "scanned": bool(d.get("scanned")),
+            "ports": [p.get("port") for p in d.get("ports") or []],
+            "findings": len(_findings(d)), "depth": Scope.depth(d), "cdn_cloud": _cdn(d)}
+
+
+def _pick_hosts(ctx: ToolContext, names: list[str]) -> tuple[list[str], list[dict]]:
+    inv = {h["host"] for h in ctx.db.hosts(ctx.scan_id)}
+    ok, bad = [], []
+    for n in names[:MAX_HOSTS_PER_CALL]:
+        n = (n or "").strip().lower().rstrip(".")
+        (ok if n in inv else bad).append(n)
+    skipped = [{"target": n, "reason": "not in inventory"} for n in bad]
+    skipped += [{"target": n, "reason": f"over {MAX_HOSTS_PER_CALL} hosts per call"} for n in names[MAX_HOSTS_PER_CALL:]]
+    return ok, skipped
+
+
+def _parent(ctx: ToolContext, from_host: str) -> tuple[dict | None, str | None]:
+    """A szülő host (bővítési mélységhez). Üres = seed (mélység 0 → gyerek 1). Ismeretlen név = hiba."""
+    if not from_host:
+        return {"ai_depth": 0}, None
+    h = ctx.host(from_host.strip().lower().rstrip("."))
+    return (h, None) if h else (None, f"from_host '{from_host}' is not in the inventory")
+
+
+def _phase_result(ctx: ToolContext, hosts: list[str], skipped: list[dict], extra: dict | None = None) -> dict:
+    inv = {h["host"]: h for h in ctx.db.hosts(ctx.scan_id)}
+    res = {"hosts": [{**_row(inv[h]), "finding_list": _findings(inv[h])} for h in hosts if h in inv],
+           "skipped": skipped}
+    s = ctx.db.get_scan(ctx.scan_id)
+    if s.get("error"):
+        res["engine_error"] = s["error"]
+    return {**res, **(extra or {})}
+
+
+# ------------------------------- eszközök -------------------------------
+async def _inventory(ctx, a):
+    rows = [_row(h) for h in ctx.db.hosts(ctx.scan_id)]
+    f = a["filter"]
+    if f == "alive":
+        rows = [r for r in rows if r["alive"]]
+    elif f == "unscanned":
+        rows = [r for r in rows if r["alive"] and not r["scanned"]]
+    elif f == "findings":
+        rows = [r for r in rows if r["findings"]]
+    elif f == "cdn_cloud":
+        rows = [r for r in rows if r["cdn_cloud"]]
+    page = max(0, int(a["page"]))
+    return {"total": len(rows), "page": page, "pages": (len(rows) + PAGE - 1) // PAGE,
+            "rows": rows[page * PAGE:(page + 1) * PAGE]}
+
+
+async def _host_details(ctx, a):
+    h = ctx.host(a["host"].strip().lower().rstrip("."))
+    if not h:
+        return {"error": f"host '{a['host']}' is not in the inventory"}
+    if len(json.dumps(h, ensure_ascii=False, default=str)) > _DETAIL_CAP:   # nagy rekordnál rövidített portok
+        h = {**h, "ports": [{"port": p.get("port"), "name": p.get("name"), "tech": p.get("tech"),
+                             "banner": (p.get("banner") or "")[:120],
+                             "http": {k: (p.get("http") or {}).get(k) for k in ("status", "title", "server")}}
+                            for p in h.get("ports") or []],
+             "note": "truncated: raw port records shortened"}
+    h["cdn_cloud"] = _cdn(h)
+    return h
+
+
+async def _discover(ctx, a):
+    parent, err = _parent(ctx, a["from_host"])
+    if err:
+        return {"error": err}
+    ok, why = ctx.scope.may_expand(parent)
+    if not ok:
+        return {"error": why}
+    doms = []
+    for d in a["domains"][:10]:
+        n = normalize_target(d)
+        if n and n[0] == "host":
+            doms.append(n[1])
+    if not doms:
+        return {"error": "no valid domain"}
+    eng = ctx.engine()
+    depth = ctx.scope.child_depth(parent)
+    new = await eng._discover(doms, {"ai_depth": depth, "found_by": a["from_host"] or "seed"})
+    return {"domains": doms, "added": len(new), "new_hosts": sorted(new)[:100], "depth": depth}
+
+
+async def _org_ip(ctx, a):
+    r = await orgip.discover(a["query"])
+    pref = r.get("prefixes") or []
+    return {"orgs": (r.get("orgs") or [])[:10], "asns": (r.get("asns") or [])[:20], "prefix_total": len(pref),
+            "prefixes": [{k: p.get(k) for k in ("prefix", "netname", "cc", "kind", "source")} for p in pref[:60]],
+            "notes": r.get("notes") or []}
+
+
+async def _add_targets(ctx, a):
+    parent, err = _parent(ctx, a["from_host"])
+    if err:
+        return {"error": err}
+    ok, why = ctx.scope.may_expand(parent)
+    if not ok:
+        return {"error": why}
+    hosts, ips, skipped = [], [], []
+    for t in a["targets"][:MAX_HOSTS_PER_CALL]:
+        if "/" in (t or ""):
+            try:
+                net = ipaddress.ip_network(t.strip(), strict=False)
+            except ValueError:
+                skipped.append({"target": t, "reason": "invalid CIDR"})
+                continue
+            if net.num_addresses > MAX_CIDR_ADDRS:
+                skipped.append({"target": t, "reason": f"CIDR larger than {MAX_CIDR_ADDRS} addresses"})
+                continue
+            ips += [str(x) for x in (net.hosts() if net.num_addresses > 2 else net)]
+            continue
+        n = normalize_target(t)
+        if not n:
+            skipped.append({"target": t, "reason": "invalid target"})
+        else:
+            (ips if n[0] == "ip" else hosts).append(n[1])
+    for ip in ips:
+        if not _engine.scannable(ip, bool(ctx.opts.get("allow_private"))):
+            skipped.append({"target": ip, "reason": "not a public address"})
+    ips = [ip for ip in ips if _engine.scannable(ip, bool(ctx.opts.get("allow_private")))]
+    depth = ctx.scope.child_depth(parent)
+    res = await ctx.engine().add_hosts(hosts, ips, extra={"ai_depth": depth, "found_by": a["from_host"] or "seed"})
+    return {"added": res["added"], "skipped": skipped + res["skipped"], "depth": depth}
+
+
+async def _port_scan(ctx, a):
+    hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    if a["profile"] == "full" and len(hosts) > MAX_FULL_SCAN_HOSTS:
+        skipped += [{"target": h, "reason": f"profile 'full' is limited to {MAX_FULL_SCAN_HOSTS} hosts"}
+                    for h in hosts[MAX_FULL_SCAN_HOSTS:]]
+        hosts = hosts[:MAX_FULL_SCAN_HOSTS]
+    policy = []
+    for h in hosts:
+        d = ctx.host(h) or {}
+        c = _cdn(d)
+        if c:
+            policy.append({"target": h, "reason": f"CDN/cloud IPs are not port-scanned ({c})"})
+    await ctx.engine(ports=a["profile"]).run_active(hosts=hosts, ip_allowed=may_portscan)
+    return _phase_result(ctx, [h for h in hosts if h not in {p["target"] for p in policy}], skipped + policy)
+
+
+async def _cve(ctx, a):
+    hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    await ctx.engine().run_cve(hosts=hosts)
+    return _phase_result(ctx, hosts, skipped)
+
+
+async def _svc(ctx, a):
+    hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    await ctx.engine().run_svc(hosts=hosts)
+    return _phase_result(ctx, hosts, skipped)
+
+
+_HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
+             "org_ip_lookup": _org_ip, "add_targets": _add_targets, "port_scan": _port_scan,
+             "cve_check": _cve, "exposed_tools": _svc}
+
+
+async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:
+    """Egy eszközhívás végrehajtása. Soha nem dob kifelé (a Cancelled kivételével): hiba → {"error"}."""
+    h = _HANDLERS.get(name)
+    if not h:
+        return {"error": f"unknown tool '{name}'"}
+    spec = next(t for t in TOOLS if t["name"] == name)["input_schema"]
+    missing = [k for k in spec["required"] if k not in (args or {})]
+    if missing:
+        return {"error": f"missing arguments: {', '.join(missing)}"}
+    try:
+        return await h(ctx, args)
+    except _engine.Cancelled:
+        raise
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{e.__class__.__name__}: {e}"[:300]}
