@@ -64,3 +64,9 @@ footer{margin-top:28px;padding-top:12px;border-top:1px solid var(--line);
 .pill:hover{border-color:var(--accent);color:var(--accent)}
 .pill.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 .bar{flex-wrap:wrap}
+/* AI Recon elemzés */
+.ai-sec{background:var(--card);border:1px solid var(--line,#dfe6ec);border-left:4px solid #6d28d9;border-radius:10px;padding:14px 18px;margin:18px 0}
+.ai-sec h3{margin:14px 0 6px}.ai-sec p,.ai-sec li{font-size:14px;line-height:1.5}.ai-sec code{font-size:12.5px;overflow-wrap:anywhere}
+.ai-concl{list-style:none;padding:0}.ai-concl li{padding:6px 0;border-bottom:1px dashed #e3e8ee}.ai-concl small{color:#6a7b89}
+.ai-sec .sev{display:inline-block;min-width:62px;font:700 11px ui-monospace,monospace;text-transform:uppercase;padding:2px 6px;border-radius:5px;text-align:center;background:#eef2f6;color:#475569}
+.ai-sec .sev.critical{background:#fde7ec;color:#be123c}.ai-sec .sev.high{background:#ffedd5;color:#c2410c}.ai-sec .sev.medium{background:#fef6d8;color:#8a6100}

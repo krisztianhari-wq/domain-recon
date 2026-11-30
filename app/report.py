@@ -11,6 +11,80 @@ import time
 
 E = html.escape
 
+_SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+def _ai_inline(s: str) -> str:
+    """Escape + **félkövér** és `kód` (az AI-összefoglaló Markdownja)."""
+    import re
+    s = E(s)
+    s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+
+
+def _ai_blocks(md: str) -> list[tuple[str, str]]:
+    """Egyszerű Markdown → (fajta, szöveg) blokkok: h (cím), li (felsorolás), p (bekezdés). Táblázatot sorként hagy."""
+    out = []
+    for raw in (md or "").splitlines():
+        line = raw.strip()
+        if not line or set(line) <= {"-", "|", ":", " "}:
+            continue
+        if line.startswith("#"):
+            out.append(("h", line.lstrip("#").strip()))
+        elif line[:2] in ("- ", "* ") or (line[:1].isdigit() and ". " in line[:4]):
+            out.append(("li", line[2:].strip() if line[:2] in ("- ", "* ") else line.split(". ", 1)[1]))
+        else:
+            out.append(("p", line.strip("|").replace(" | ", " · ") if line.startswith("|") else line))
+    return out
+
+
+def _ai_conclusions(ai: dict) -> list[dict]:
+    return sorted(ai.get("conclusions") or [], key=lambda f: _SEV_ORDER.get(f.get("severity"), 5))
+
+
+def _ai_html(ai: dict | None, lang: str) -> str:
+    if not ai or not (ai.get("summary") or ai.get("conclusions")):
+        return ""
+    en = lang == "en"
+    h = [f'<section class="ai-sec"><h2>{"AI Recon assessment" if en else "AI Recon elemzés"}</h2>'
+         f'<p class="meta">{E(ai.get("model") or "")} · USD {float(ai.get("spent_usd") or 0):.2f} · '
+         f'{"report language: English" if en else "a riport angol nyelvű"}</p>']
+    concl = _ai_conclusions(ai)
+    if concl:
+        h.append(f'<h3>{"Conclusions" if en else "Következtetések"} ({len(concl)})</h3><ul class="ai-concl">')
+        for f in concl:
+            h.append(f'<li><span class="sev {E(f.get("severity") or "info")}">{E(f.get("severity") or "info")}</span> '
+                     f'<b>{E(f.get("host") or "")}</b> — {E(f.get("title") or "")}'
+                     + (f'<br><small>{E(f.get("evidence") or "")}</small>' if f.get("evidence") else "") + "</li>")
+        h.append("</ul>")
+    ul = False
+    for kind, text in _ai_blocks(ai.get("summary") or ""):
+        if kind == "li" and not ul:
+            h.append("<ul>"); ul = True
+        if kind != "li" and ul:
+            h.append("</ul>"); ul = False
+        h.append({"h": "<h3>{}</h3>", "li": "<li>{}</li>", "p": "<p>{}</p>"}[kind].format(_ai_inline(text)))
+    if ul:
+        h.append("</ul>")
+    h.append("</section>")
+    return "".join(h)
+
+
+def _ai_md(ai: dict | None) -> list[str]:
+    if not ai or not (ai.get("summary") or ai.get("conclusions")):
+        return []
+    L = ["## AI Recon elemzés", "", f"*{ai.get('model') or ''} · USD {float(ai.get('spent_usd') or 0):.2f}*", ""]
+    concl = _ai_conclusions(ai)
+    if concl:
+        L += ["### Következtetések", ""]
+        L += [f"- **[{f.get('severity')}]** `{f.get('host')}` — {f.get('title')}" for f in concl]
+        L.append("")
+    if ai.get("summary"):
+        L += [ln.replace("# ", "### ", 1) if ln.startswith("# ") or ln.startswith("## ") else ln
+              for ln in ai["summary"].splitlines()]
+        L.append("")
+    return L
+
 
 def _status(h: dict) -> str:
     if h.get("takeover") and h["takeover"].get("service"):
@@ -104,6 +178,7 @@ def build_json(scan: dict, hosts: list[dict]) -> dict:
         "dns_posture": scan.get("posture"),
         "wildcard_ips": scan.get("wildcard") or [],
         "seo": scan.get("seo"),
+        **({"ai_recon": scan["ai"]} if scan.get("ai") else {}),
         "hosts": [_host_clean(h) for h in hosts],
     }
 
@@ -378,6 +453,7 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
     L.append("")
     L.append(f"**Összegzés:** {len(hosts)} host · {n_live} élő · {n_tk} takeover · {n_exp} kitett · {n_ports} nyitott port")
     L.append("")
+    L += _ai_md(scan.get("ai"))
     # posture
     L.append("## DNS / e-mail posture (apex)")
     def ok(v): return "✓ van" if v else "✗ hiányzik"
@@ -838,6 +914,7 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
 <h1>{t["title"]} {E(domain)}</h1>
 <p class="sub">{_fmt_dt(scan.get('created'))} · {ver} · {t["passive"]}: {E(str(scan.get('status','?')))} · {t["active"]}: {E(str(scan.get('active_status','none')))} · {t["cve"]}: {E(str(scan.get('cve_status','none')))}</p></header>
 <div class="stats">{stats}</div>
+{_ai_html(scan.get("ai"), lang) if focus != "cve" else ""}
 {posture}
 {seo_html}
 {body}
@@ -898,6 +975,25 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
                              ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
                              ("LEFTPADDING", (0, 0), (-1, -1), 8)]))
     story += [tbl, Spacer(1, 8)]
+
+    ai = scan.get("ai")
+    if ai and focus != "cve" and (ai.get("summary") or ai.get("conclusions")):
+        en = lang == "en"
+        story.append(Paragraph("AI Recon assessment" if en else "AI Recon elemzés", S["h2"]))
+        story.append(P(f'{ai.get("model") or ""} · USD {float(ai.get("spent_usd") or 0):.2f}', "sm"))
+        for f in _ai_conclusions(ai):
+            c = SEVC.get(f.get("severity"), MUTED)
+            story.append(Paragraph(f'<font color="{c.hexval().replace("0x", "#")}"><b>[{E(str(f.get("severity")))}]</b></font> '
+                                   f'<b>{E(str(f.get("host") or ""))}</b> — {E(str(f.get("title") or ""))}', S["find"]))
+        for kind, text in _ai_blocks(ai.get("summary") or ""):
+            body = _ai_inline(text).replace("<code>", '<font face="Courier">').replace("</code>", "</font>")
+            if kind == "h":
+                story.append(Paragraph(body, S["h3"]))
+            elif kind == "li":
+                story.append(Paragraph("• " + body, S["find"]))
+            else:
+                story.append(Paragraph(body, S["n"]))
+        story.append(Spacer(1, 8))
 
     p = scan.get("posture") or {}
     if p and focus != "cve":

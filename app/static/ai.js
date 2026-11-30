@@ -46,6 +46,8 @@
       foot: "Csak engedélyezett célpontra · a futás költséggel jár",
       k: { goal: "CÉL", tool: "ESZKÖZ", note: "AI", find: "LELET", done: "KÉSZ", stop: "STOP", ref: "ELUTASÍTVA", sum: "RIPORT", deleg: "ALAGENS", dec: "DÖNTÉS" },
       f_all: "Mind", f_dec: "Döntések", next: "következik",
+      findings: "Leletek", f_ai: "AI-következtetés", f_scan: "szkenner", f_hint: "Kattints a részletekért", f_none: "Nincs lelet.",
+      f_open: "Leletek megnyitása",
       crew: (n, w) => `${n} ügynök · ${w} dolgozik`, lead: "TERVEZŐ", ag_st: { working: "dolgozik", thinking: "gondolkodik", done: "kész", error: "hiba" },
       now: "Most", last: "Utoljára", report_w: "Jelentés", ag_tools: "hívás", ag_finds: "lelet", ag_goals: "cél nyitva / kész", hosts_n: "host",
       dd_ok: "kész", dd_err: "hiba",
@@ -88,6 +90,8 @@
       foot: "Authorized targets only · runs cost money",
       k: { goal: "GOAL", tool: "TOOL", note: "AI", find: "FINDING", done: "DONE", stop: "STOP", ref: "REFUSED", sum: "REPORT", deleg: "SUB-AGENT", dec: "DECISION" },
       f_all: "All", f_dec: "Decisions", next: "next",
+      findings: "Findings", f_ai: "AI conclusion", f_scan: "scanner", f_hint: "Click for details", f_none: "No findings.",
+      f_open: "Open findings",
       crew: (n, w) => `${n} agent${n > 1 ? "s" : ""} · ${w} working`, lead: "LEAD", ag_st: { working: "working", thinking: "thinking", done: "done", error: "error" },
       now: "Now", last: "Last", report_w: "Report", ag_tools: "calls", ag_finds: "findings", ag_goals: "goals open / closed", hosts_n: "hosts",
       dd_ok: "done", dd_err: "error",
@@ -340,6 +344,7 @@
     $("#v-list").classList.add("hide");
     $("#v-run").classList.remove("hide");
     if (first) {
+      $("#find-panel").classList.add("hide");
       lastEv = 0; tick = 0; graphData = null; scan = null; openStep = null;
       $("#feed").innerHTML = "";
       $("#summary").innerHTML = "";
@@ -431,6 +436,36 @@
     wrap.textContent = `${sev.critical} ${t.crit} · ${sev.high} high`;
     wrap.appendChild(bar);
     setGauge("find", tot ? (sev.critical + sev.high) / tot : 0, String(tot), wrap, sev.critical ? "bad" : sev.high ? "warn" : "");
+    const gf = $("#g-find");
+    if (gf && !gf.dataset.wired) {
+      gf.dataset.wired = "1";
+      gf.classList.add("clickable");
+      gf.setAttribute("role", "button");
+      gf.tabIndex = 0;
+      gf.setAttribute("aria-label", t.f_open);
+      const open = () => { const p = $("#find-panel"); p.classList.toggle("hide"); renderFindings(); if (!p.classList.contains("hide")) p.scrollIntoView({ behavior: "smooth", block: "start" }); };
+      gf.addEventListener("click", open);
+      gf.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+    }
+    if (!$("#find-panel").classList.contains("hide")) renderFindings();
+  }
+
+  // ---- leletek listája: az ügynök következtetései + a szkenner leletei, súlyosság szerint ----
+  function renderFindings() {
+    const t = T(), order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+    $("#t_findings").textContent = t.findings;
+    const items = [];
+    (graphData ? graphData.nodes : []).filter((n) => n.kind === "finding").forEach((n) => {
+      const host = String(n.label).split(": ")[0], title = String(n.label).split(": ").slice(1).join(": ");
+      items.push({ sev: n.severity || "info", src: "ai", host, title, detail: n.detail || "" });
+    });
+    ((scan && scan.hosts) || []).forEach((h) => ["vuln", "cve", "svc"].forEach((k) => (h[k] || []).forEach((f) => {
+      const bits = [f.cve, f.kev ? "KEV" : "", f.epss != null ? `EPSS ${(Number(f.epss) * 100).toFixed(0)}%` : "", f.id].filter(Boolean);
+      items.push({ sev: f.severity || "info", src: "scan", host: h.host, title: f.title_en && lang === "en" ? f.title_en : (f.title || f.id), detail: bits.join(" · ") + (f.detail ? " — " + f.detail : "") });
+    })));
+    items.sort((a, b) => (order[a.sev] ?? 5) - (order[b.sev] ?? 5) || (a.src === "ai" ? -1 : 1));
+    $("#flist").innerHTML = items.length ? items.map((f) => `<details class="fi s-${esc(f.sev)}"><summary><span class="sev">${esc(f.sev)}</span><span class="fi-t">${esc(f.title)}</span><span class="fi-h">${esc(f.host)}</span><span class="fi-s">${esc(f.src === "ai" ? t.f_ai : t.f_scan)}</span></summary>${f.detail ? `<p>${esc(f.detail)}</p>` : ""}<a href="/#${esc(currentRun)}">${esc(t.links_inv)}</a></details>`).join("")
+      : `<div class="empty">${esc(t.f_none)}</div>`;
   }
 
   // ---- élő napló ----
@@ -633,6 +668,7 @@
 
   function wireRun() {
     wireFeedFilter();
+    $("#find-close").addEventListener("click", () => $("#find-panel").classList.add("hide"));
     $("#to-list").addEventListener("click", () => { location.hash = ""; });
     $("#flow").addEventListener("click", (ev) => {
       const b = ev.target.closest("[data-n]");

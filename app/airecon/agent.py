@@ -133,6 +133,28 @@ why, e.g. budget, scope rules, refusals). Use only facts from this run's tool re
 versions or CVEs. Do not call any tool."""
 
 
+def scanner_highlights(db, scan_id: str, limit: int = 40) -> list[dict]:
+    """A motor (nem az ügynök) kritikus és magas leletei: a riportnak mindet kezelnie kell, különben a futás
+    „kritikus” száma és a riport szövege eltér (2026-11-30: KEV-es CVE a számlálóban, a riportban nem)."""
+    out = []
+    for h in db.hosts(scan_id):
+        for f in rtools._findings(h):
+            if f.get("severity") in ("critical", "high"):
+                out.append({"host": h["host"], **{k: f[k] for k in ("severity", "kind", "id", "title", "cve", "kev", "epss")
+                                                   if f.get(k) is not None}})
+    out.sort(key=lambda f: (f["severity"] != "critical", not f.get("kev"), f["host"]))
+    return out[:limit]
+
+
+def scanner_note(items: list[dict]) -> str:
+    if not items:
+        return ""
+    return ("\n\nAutomatic scanner findings (version/banner based, not verified by you) with severity critical or high: "
+            + json.dumps(items, ensure_ascii=False) + "\nEvery CRITICAL item above must appear in 'Critical and high "
+            "risks': either rated critical, or with an explicit one-line reason why you rate it lower (e.g. version-only "
+            "match, backport possible, not reachable). Do not leave any of them out silently.")
+
+
 class Budget:
     """Keret. Alagensnél `parent` a tervező kerete: minden költés felfelé is könyvelődik."""
 
@@ -462,14 +484,15 @@ class Agent:
                        content: str | None = None) -> str:
         if content is not None:                 # kész kérés (megszakadt futás utólagos riportja)
             messages.append({"role": "user", "content": content})
-        elif changes is None:
-            extra = "This is the first run for these seeds: say so in Coverage."
         else:
-            when = time.strftime("%Y-%m-%d", time.gmtime(prev["started"]))
-            extra = ("Add a section 'Changes since the previous run' (" + when + ") from this data; if it is empty, "
-                     "say nothing changed. Hosts in not_rescanned were not port-scanned in this run: list them as "
-                     "not re-checked, not as changes: " + json.dumps(changes, ensure_ascii=False))
-        if content is None:
+            if changes is None:
+                extra = "This is the first run for these seeds: say so in Coverage."
+            else:
+                when = time.strftime("%Y-%m-%d", time.gmtime(prev["started"]))
+                extra = ("Add a section 'Changes since the previous run' (" + when + ") from this data; if it is empty, "
+                         "say nothing changed. Hosts in not_rescanned were not port-scanned in this run: list them as "
+                         "not re-checked, not as changes: " + json.dumps(changes, ensure_ascii=False))
+            extra += scanner_note(scanner_highlights(self.ctx.db, self.ctx.scan_id))
             messages.append({"role": "user", "content": SUMMARY_PROMPT + "\n\n" + self.anon.out(extra)})
         resp = await self._call(messages, tool_choice={"type": "none"})
         if resp.stop_reason == "refusal":

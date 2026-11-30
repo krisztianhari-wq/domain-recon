@@ -125,6 +125,21 @@ from app.airecon.web import make_router as _ai_router  # noqa: E402
 app.include_router(_ai_router(db))
 
 
+def _attach_ai(s: dict) -> dict:
+    """AI Recon futásnál az AI-összefoglaló és az ügynök következtetései a klasszikus riportba (HTML/PDF/MD/JSON)."""
+    if not str(s.get("id", "")).startswith("ai-"):
+        return s
+    from app.airecon.store import Store
+    st = Store(db)
+    run = st.get_run(s["id"])
+    if run:
+        s["ai"] = {"summary": run.get("summary"), "model": run.get("model"), "spent_usd": run.get("spent_usd"),
+                   "status": run.get("status"),
+                   "conclusions": [{k: e["payload"].get(k) for k in ("severity", "host", "title", "evidence")}
+                                   for e in st.events(s["id"]) if e["kind"] == "finding"]}
+    return s
+
+
 @app.get("/report")
 async def report_page(request: Request):
     q = request.query_params
@@ -133,6 +148,7 @@ async def report_page(request: Request):
     if not s:
         raise HTTPException(404, "Nincs ilyen vizsgálat.")
     s["version"], s["build"] = __version__, BUILD
+    _attach_ai(s)
     lang = q.get("lang", "hu")
     focus = q.get("focus", "full")
     cve = q.get("cve", "")[:40]
@@ -572,7 +588,7 @@ def _scan_for_export(scan_id: str):
     if not s:
         raise HTTPException(404, "Nincs ilyen vizsgálat.")
     s["version"], s["build"] = __version__, BUILD
-    return s, db.hosts(scan_id)
+    return _attach_ai(s), db.hosts(scan_id)
 
 
 @app.get("/api/export/{scan_id}.json")
