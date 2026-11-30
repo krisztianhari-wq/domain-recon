@@ -41,9 +41,10 @@ CREATE TABLE IF NOT EXISTS ai_events(
 CREATE INDEX IF NOT EXISTS ai_events_run ON ai_events(run_id, id);
 """
 
-_RUN_FIELDS = {"status", "spent_usd", "tokens", "critical", "finished", "summary", "error", "snapshot", "diff", "prev_run"}
+_RUN_FIELDS = {"status", "spent_usd", "tokens", "critical", "finished", "summary", "error", "snapshot", "diff", "prev_run",
+               "hidden"}
 _JSON_FIELDS = ("tokens", "snapshot", "diff")
-_ADDED_COLS = {"snapshot": "TEXT", "diff": "TEXT", "prev_run": "TEXT"}   # régi adatbázis pótlása
+_ADDED_COLS = {"snapshot": "TEXT", "diff": "TEXT", "prev_run": "TEXT", "hidden": "INTEGER DEFAULT 0"}   # régi adatbázis pótlása
 
 
 class Store:
@@ -93,6 +94,12 @@ class Store:
             r.pop("snapshot", None)
             out.append(r)
         return out
+
+    def delete_run(self, run_id: str) -> None:
+        """A futás és a naplója végleges törlése (a hozzá tartozó leltárt a hívó törli: `DB.delete_scan`)."""
+        self.cx.execute("DELETE FROM ai_events WHERE run_id=?", (run_id,))
+        self.cx.execute("DELETE FROM ai_runs WHERE id=?", (run_id,))
+        self.cx.commit()
 
     def mark_interrupted(self) -> int:
         """Szerver-újraindításkor a „running” futásokat lezárja (a háttérfeladat nem él tovább)."""

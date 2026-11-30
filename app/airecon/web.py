@@ -29,10 +29,12 @@ _RUN_ID = re.compile(r"^ai-[0-9a-f]{10}$")
 
 def make_router(db) -> APIRouter:
     store = Store(db)
-    store.mark_interrupted()
     tasks: dict[str, asyncio.Task] = {}
     agents: dict = {}
     r = APIRouter(prefix="/api/ai")
+    # Csak a szerver indulásakor, nem importkor: egy `from app import main` (pl. diagnosztika a futó konténerben)
+    # különben a folyamatban lévő futásokat „interrupted” hibával jelölte meg (2026-11-30).
+    r.add_event_handler("startup", store.mark_interrupted)
 
     def _live() -> list[str]:
         for k in [k for k, t in tasks.items() if t.done()]:
@@ -102,7 +104,7 @@ def make_router(db) -> APIRouter:
     async def runs():
         live = set(_live())
         return [{k: x.get(k) for k in ("id", "seeds", "status", "model", "budget_usd", "spent_usd", "critical",
-                                       "started", "finished", "opts")} | {"live": x["id"] in live}
+                                       "started", "finished", "opts")} | {"live": x["id"] in live, "hidden": bool(x.get("hidden"))}
                 for x in store.recent_runs()]
 
     @r.get("/run/{run_id}")
@@ -139,6 +141,24 @@ def make_router(db) -> APIRouter:
         tasks[run_id] = asyncio.create_task(go())
         await asyncio.sleep(0)
         return {"ok": True}
+
+    @r.post("/run/{run_id}/hide")
+    async def hide_run(run_id: str, hidden: bool = True):
+        """Küldetésnapló: csempe elrejtése / visszahozása (szerveroldali jelző, minden eszközön érvényes)."""
+        _run_or_404(run_id)
+        store.update_run(run_id, hidden=1 if hidden else 0)
+        return {"ok": True, "hidden": hidden}
+
+    @r.delete("/run/{run_id}")
+    async def delete_run(run_id: str):
+        """Végleges törlés: futás + napló + a hozzá tartozó leltár. Futó vizsgálat nem törölhető."""
+        run = _run_or_404(run_id)
+        if run["live"]:
+            raise HTTPException(409, "run is in progress")
+        store.delete_run(run_id)
+        if run.get("scan_id") and db.get_scan(run["scan_id"]):
+            db.delete_scan(run["scan_id"])
+        return {"deleted": True}
 
     @r.post("/run/{run_id}/stop")
     async def stop_run(run_id: str, force: bool = False):

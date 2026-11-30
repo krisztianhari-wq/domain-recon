@@ -943,6 +943,9 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
     focus = focus if focus in ("cve", "ai") else "full"
     if focus == "ai" and not _has_ai(scan):        # csak AI Recon futásnál van mit mutatni
         focus = "full"
+    if focus == "ai":                               # saját, az /ai felülethez illő dizájn
+        from app import aipdf
+        return aipdf.build(scan, hosts, lang)
     cvefilter = (cve or "").strip()
     DARK, ACCENT, MUTED = colors.HexColor("#0E2733"), colors.HexColor("#0B8FA0"), colors.HexColor("#6a7b89")
     SEVC = {"critical": colors.HexColor("#c0392b"), "high": colors.HexColor("#c0392b"),

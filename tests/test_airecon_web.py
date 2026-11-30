@@ -85,3 +85,49 @@ class WebTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InterruptOnlyAtStartupTest(unittest.TestCase):
+    """Egy `make_router` (pl. `from app import main` a futó konténerben) ne zárja le a futó AI Recont; csak az indulás."""
+
+    def test_router_creation_does_not_mark(self):
+        from app.airecon import web
+        with mock.patch.object(Store, "mark_interrupted", autospec=True) as m:
+            web.make_router(main.db)
+            self.assertEqual(m.call_count, 0)
+            from fastapi import FastAPI
+            a = FastAPI()
+            a.include_router(web.make_router(main.db))
+            with TestClient(a):
+                pass
+            self.assertGreaterEqual(m.call_count, 1)
+
+
+class HideDeleteTest(unittest.TestCase):
+    """Küldetésnapló: csempe elrejtése / visszahozása és végleges törlése."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.c = TestClient(main.app)
+
+    def _mk(self, rid):
+        Store(main.db).create_run(rid, rid, ["example.com"], "claude-opus-5-5", 1.0, {}, "test")
+        Store(main.db).update_run(rid, status="done")
+
+    def test_hide_unhide(self):
+        self._mk("ai-00000000a1")
+        self.assertTrue(self.c.post("/api/ai/run/ai-00000000a1/hide").json()["hidden"])
+        row = [r for r in self.c.get("/api/ai/runs").json() if r["id"] == "ai-00000000a1"][0]
+        self.assertTrue(row["hidden"])
+        self.c.post("/api/ai/run/ai-00000000a1/hide?hidden=false")
+        row = [r for r in self.c.get("/api/ai/runs").json() if r["id"] == "ai-00000000a1"][0]
+        self.assertFalse(row["hidden"])
+
+    def test_delete(self):
+        self._mk("ai-00000000b2")
+        Store(main.db).event("ai-00000000b2", "note", {"text": "x"})
+        self.assertEqual(self.c.delete("/api/ai/run/ai-00000000b2").status_code, 200)
+        self.assertEqual(self.c.get("/api/ai/run/ai-00000000b2").status_code, 404)
+        self.assertEqual(Store(main.db).events("ai-00000000b2"), [])
+        self.assertEqual(self.c.delete("/api/ai/run/ai-00000000b2").status_code, 404)
+        self.assertEqual(self.c.post("/api/ai/run/ai-00000000ff/hide").status_code, 404)

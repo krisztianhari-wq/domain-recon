@@ -30,6 +30,9 @@
       nokey: "A szerveren nincs beállítva Anthropic API-kulcs, ezért futás nem indítható.",
       busy: "Már fut egy AI Recon. Várd meg, vagy állítsd le.",
       runs: "Küldetésnapló", runs_count: (n) => `${n} futás`, no_runs: "Még nem volt AI Recon futás.",
+      r_hide: "Elrejtés", r_unhide: "Visszahozás", r_del: "Törlés",
+      r_show_hidden: (n) => `Rejtettek mutatása (${n})`, r_hide_hidden: "Rejtettek elrejtése",
+      r_del_confirm: (s, id) => `Véglegesen törlöd ezt a futást?\n\n${s} (${id})\n\nA futás, a naplója és a leltára törlődik. Nem vonható vissza.`,
       to_list: "← Küldetésnapló", stop: "Leállítás", stop_force: "Azonnali megszakítás", stopping: "leállítás kérve…",
       st: { running: "fut", done: "kész", partial: "részleges", canceled: "megszakítva", error: "hiba" },
       g_budget: "Keret", g_time: "Idő", g_hosts: "Hostok", g_find: "Találatok",
@@ -74,6 +77,9 @@
       nokey: "No Anthropic API key is configured on the server, so a run cannot be started.",
       busy: "An AI Recon run is already in progress. Wait for it or stop it.",
       runs: "Mission log", runs_count: (n) => `${n} runs`, no_runs: "No AI Recon runs yet.",
+      r_hide: "Hide", r_unhide: "Unhide", r_del: "Delete",
+      r_show_hidden: (n) => `Show hidden (${n})`, r_hide_hidden: "Hide hidden",
+      r_del_confirm: (s, id) => `Delete this run permanently?\n\n${s} (${id})\n\nThe run, its log and its inventory are deleted. This cannot be undone.`,
       to_list: "← Mission log", stop: "Stop", stop_force: "Abort now", stopping: "stop requested…",
       st: { running: "running", done: "done", partial: "partial", canceled: "canceled", error: "error" },
       g_budget: "Budget", g_time: "Time", g_hosts: "Hosts", g_find: "Findings",
@@ -180,6 +186,23 @@
   function canGo() {
     const ok = status.available && !status.running.length && $("#authorized").checked && $("#seeds").value.trim().length > 0;
     $("#go").disabled = !ok;
+  }
+  let showHidden = false;
+  function wireRuns() {
+    $("#runs_hidden").addEventListener("click", () => { showHidden = !showHidden; showList(); });
+    $("#runs").addEventListener("click", async (ev) => {
+      const b = ev.target.closest("[data-act]");
+      if (!b) return;
+      ev.preventDefault(); ev.stopPropagation();
+      const id = b.dataset.id, act = b.dataset.act;
+      if (act === "del" && !window.confirm(T().r_del_confirm(b.dataset.seeds || "", id))) return;
+      b.disabled = true;
+      try {
+        if (act === "del") await api("/api/ai/run/" + encodeURIComponent(id), { method: "DELETE" });
+        else await api(`/api/ai/run/${encodeURIComponent(id)}/hide?hidden=${act === "hide"}`, { method: "POST" });
+      } catch (e) { window.alert(e.message); }
+      showList();
+    });
   }
   function wireLaunch() {
     ["budget", "minutes"].forEach((id) => $("#" + id).addEventListener("input", updateSliders));
@@ -302,17 +325,27 @@
     renderModels();
     renderHeroChips();
     canGo();
-    let runs = [];
-    try { runs = await api("/api/ai/runs"); } catch (e) { /* üres */ }
+    let all = [];
+    try { all = await api("/api/ai/runs"); } catch (e) { /* üres */ }
+    const nHidden = all.filter((r) => r.hidden && !r.live).length;
+    const runs = all.filter((r) => showHidden || !r.hidden || r.live);
     $("#runs_count").textContent = T().runs_count(runs.length);
-    refreshSpread(runs);
+    const hb = $("#runs_hidden");
+    hb.classList.toggle("hide", !nHidden);
+    hb.setAttribute("aria-pressed", String(showHidden));
+    hb.textContent = showHidden ? T().r_hide_hidden : T().r_show_hidden(nHidden);
+    refreshSpread(all.filter((r) => !r.hidden || r.live));
     const box = $("#runs");
     if (!runs.length) { box.innerHTML = `<div class="empty">${esc(T().no_runs)}</div>`; return; }
+    const t = T();
     box.innerHTML = runs.map((r) => {
       const frac = Math.min(1, (r.spent_usd || 0) / (r.budget_usd || 1));
-      const crit = r.critical ? `<span class="crit-badge">${r.critical} ${esc(T().crit).toUpperCase()}</span>` : "";
-      return `<a class="run${r.critical ? " has-crit" : ""}" href="#${esc(r.id)}">
-        <div class="r1"><span class="seeds">${esc((r.seeds || []).join(", "))}</span>${state(r.status)}</div>
+      const crit = r.critical ? `<span class="crit-badge">${r.critical} ${esc(t.crit).toUpperCase()}</span>` : "";
+      const act = r.live ? "" : `<span class="r-act">
+          <button type="button" data-act="${r.hidden ? "unhide" : "hide"}" data-id="${esc(r.id)}" title="${esc(r.hidden ? t.r_unhide : t.r_hide)}" aria-label="${esc(r.hidden ? t.r_unhide : t.r_hide)}">${r.hidden ? "◉" : "◌"}</button>
+          <button type="button" class="del" data-act="del" data-id="${esc(r.id)}" data-seeds="${esc((r.seeds || []).join(", "))}" title="${esc(t.r_del)}" aria-label="${esc(t.r_del)}">✕</button></span>`;
+      return `<a class="run${r.critical ? " has-crit" : ""}${r.hidden ? " is-hidden" : ""}" href="#${esc(r.id)}">
+        <div class="r1"><span class="seeds">${esc((r.seeds || []).join(", "))}</span>${state(r.status)}${act}</div>
         <div class="bar"><i style="width:${(frac * 100).toFixed(1)}%"></i></div>
         <div class="meta"><span>${esc(when(r.started))}</span><span>${usd(r.spent_usd)} / ${usd(r.budget_usd)}</span></div>
         ${crit ? `<div>${crit}</div>` : ""}</a>`;
@@ -715,6 +748,7 @@
 
   wireChrome();
   wireLaunch();
+  wireRuns();
   wireRun();
   applyLang();
   window.addEventListener("hashchange", () => route(false));

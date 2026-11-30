@@ -133,10 +133,16 @@ def _attach_ai(s: dict) -> dict:
     st = Store(db)
     run = st.get_run(s["id"])
     if run:
+        ev = st.events(s["id"])
         s["ai"] = {"summary": run.get("summary"), "model": run.get("model"), "spent_usd": run.get("spent_usd"),
                    "status": run.get("status"),
                    "conclusions": [{k: e["payload"].get(k) for k in ("severity", "host", "title", "evidence")}
-                                   for e in st.events(s["id"]) if e["kind"] == "finding"]}
+                                   for e in ev if e["kind"] == "finding"],
+                   # az AI-PDF (aipdf) címlapjához és futás-adataihoz
+                   **{k: run.get(k) for k in ("id", "seeds", "started", "finished", "budget_usd", "opts", "tokens",
+                                              "diff", "prev_run")},
+                   "agents": len({e["payload"].get("agent") or "main" for e in ev}),
+                   "tool_calls": sum(1 for e in ev if e["kind"] == "tool_call")}
     return s
 
 
