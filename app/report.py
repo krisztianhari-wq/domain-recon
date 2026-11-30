@@ -47,7 +47,7 @@ def _has_ai(scan: dict) -> bool:
 
 def _ai_conclusions(ai: dict, hosts: list[dict] | None = None) -> list[dict]:
     """Az ügynök következtetései IP-szinten összevonva (egy IP sok nevén ugyanaz a lelet egy sor)."""
-    return ipgroup.rollup(ai.get("conclusions") or [], hosts or [])
+    return ipgroup.rollup(ai.get("conclusions") or [], hosts or [], per_ip=True)
 
 
 def _who(f: dict, lang: str) -> str:

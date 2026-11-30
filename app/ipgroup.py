@@ -47,15 +47,17 @@ def pairs(items: list[dict], hosts: list[dict]) -> set[tuple]:
     return {(ip_key(it.get("host") or "", idx), finding_key(it, it.get("host") or "")) for it in items}
 
 
-def rollup(items: list[dict], hosts: list[dict]) -> list[dict]:
+def rollup(items: list[dict], hosts: list[dict], per_ip: bool = False) -> list[dict]:
     """Leletenként egy sor: a legsúlyosabb előfordulás mezői + `ips` (unió), `names` (hostnevek), `units`
-    (egyedi IP-halmazok száma). Sorrend: súlyosság, KEV, majd a legtöbb név."""
+    (egyedi IP-halmazok száma). Sorrend: súlyosság, KEV, majd a legtöbb név.
+    `per_ip`: csak az azonos IP-halmazon lévők vonódnak össze – az ügynök saját szövegű leleteihez, mert két
+    különböző szerverről írt lelet ugyanarra a CVE-re eltérő tartalmú, és összevonva az egyik szövege elveszne."""
     idx = ip_index(hosts)
-    rows: dict[str, dict] = {}
+    rows: dict = {}
     for it in items:
         host = it.get("host") or ""
-        k = finding_key(it, host)
         ipk = ip_key(host, idx)
+        k = (ipk, finding_key(it, host)) if per_ip else finding_key(it, host)
         r = rows.get(k)
         if r is None:
             r = rows[k] = {**it, "ips": set(), "names": [], "_units": set()}

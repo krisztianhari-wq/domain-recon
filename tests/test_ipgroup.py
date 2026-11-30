@@ -58,6 +58,17 @@ class IpGroupTest(unittest.TestCase):
                  {"host": "y.example.com", "severity": "critical", "title": "T"}]
         self.assertEqual(len(ipgroup.pairs(items, [])), 2)
 
+    def test_agent_findings_on_different_ips_stay_separate(self):
+        hs = [{"host": "portal.example.com", "ips": ["192.0.2.10"]}, {"host": "old.example.com", "ips": ["192.0.2.30"]}]
+        concl = [{"severity": "high", "host": "portal.example.com", "title": "Apache 2.4.41 (CVE-2021-40438) on the portal"},
+                 {"severity": "high", "host": "old.example.com", "title": "End-of-life CentOS (CVE-2021-40438)"}]
+        self.assertEqual(len(ipgroup.rollup(concl, hs, per_ip=True)), 2)
+        self.assertEqual(len(ipgroup.rollup(concl, hs)), 1)
+        h = report.build_html({"id": "ai-0000000010", "domain": "example.com",
+                               "ai": {"summary": "x", "conclusions": concl}}, hs, lang="en")
+        self.assertIn("Conclusions (2)", h)
+        self.assertIn("End-of-life CentOS", h)
+
     def test_reports_show_grouped_row(self):
         hs = portal_hosts()
         scan = {"id": "s1", "domain": "example.com"}

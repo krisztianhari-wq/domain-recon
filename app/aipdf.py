@@ -475,7 +475,7 @@ def build(scan: dict, hosts: list[dict], lang: str = "hu") -> bytes:
     alive = [h for h in hosts if h.get("alive")]
     scanned = [h for h in alive if h.get("scanned")]
     # IP-szintű összevonás: egy IP sok hostnevén ugyanaz a lelet egy kártya / egy sor
-    concl = ipgroup.rollup(ai.get("conclusions") or [], hosts)
+    concl = ipgroup.rollup(ai.get("conclusions") or [], hosts, per_ip=True)
     sevn = {s: sum(1 for f in concl if f.get("severity") == s) for s in SEV}
     scanner = ipgroup.rollup(ipgroup.scanner_items(hosts, rtools._findings, ("critical", "high")), hosts)
 
