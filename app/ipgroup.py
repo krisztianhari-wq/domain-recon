@@ -35,6 +35,11 @@ def finding_key(f: dict, host: str = "") -> str:
         return "cve:" + ",".join(cves)
     if f.get("kind") and f.get("id"):
         return f"{f['kind']}:{f['id']}"
+    return title_key(f, host)
+
+
+def title_key(f: dict, host: str = "") -> str:
+    """A cím a hostnév nélkül, normalizálva."""
     t = str(f.get("title") or "").lower()
     if host:
         t = t.replace(host.lower(), "*")
@@ -50,14 +55,15 @@ def pairs(items: list[dict], hosts: list[dict]) -> set[tuple]:
 def rollup(items: list[dict], hosts: list[dict], per_ip: bool = False) -> list[dict]:
     """Leletenként egy sor: a legsúlyosabb előfordulás mezői + `ips` (unió), `names` (hostnevek), `units`
     (egyedi IP-halmazok száma). Sorrend: súlyosság, KEV, majd a legtöbb név.
-    `per_ip`: csak az azonos IP-halmazon lévők vonódnak össze – az ügynök saját szövegű leleteihez, mert két
-    különböző szerverről írt lelet ugyanarra a CVE-re eltérő tartalmú, és összevonva az egyik szövege elveszne."""
+    `per_ip`: az ügynök saját szövegű leleteihez – csak azonos IP-halmazon ÉS azonos (hostnév nélküli) címmel
+    vonódnak össze. Két külön megírt lelet ugyanarra a CVE-re (akár ugyanazon az IP-n) eltérő tartalmú, és
+    összevonva az egyik szövege elveszne."""
     idx = ip_index(hosts)
     rows: dict = {}
     for it in items:
         host = it.get("host") or ""
         ipk = ip_key(host, idx)
-        k = (ipk, finding_key(it, host)) if per_ip else finding_key(it, host)
+        k = (ipk, title_key(it, host)) if per_ip else finding_key(it, host)
         r = rows.get(k)
         if r is None:
             r = rows[k] = {**it, "ips": set(), "names": [], "_units": set()}
@@ -83,8 +89,8 @@ def rollup(items: list[dict], hosts: list[dict], per_ip: bool = False) -> list[d
 
 
 def label(r: dict, lang: str = "hu") -> str:
-    """„1 IP · 150 név” (több név esetén), egy névnél maga a név."""
-    if len(r["names"]) <= 1 and len(r["ips"]) <= 1:
+    """„1 IP · 150 név” több név esetén; egy névnél maga a név."""
+    if len(r["names"]) <= 1:            # egy név (akár több IP-vel, pl. CDN): maga a név
         return r["host"]
     n = len(r["ips"])
     names = len(r["names"])

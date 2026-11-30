@@ -52,7 +52,7 @@ def _ai_conclusions(ai: dict, hosts: list[dict] | None = None) -> list[dict]:
 
 def _who(f: dict, lang: str) -> str:
     """Összevont sor „kié”: egy névnél a név, többnél „1 IP · 150 név (a, b, c +147)”."""
-    if len(f.get("names") or []) <= 1 and len(f.get("ips") or []) <= 1:
+    if len(f.get("names") or []) <= 1:
         return str(f.get("host") or "")
     return f"{ipgroup.label(f, lang)} ({ipgroup.sample(f)})"
 

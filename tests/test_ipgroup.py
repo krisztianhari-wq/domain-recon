@@ -34,6 +34,9 @@ class IpGroupTest(unittest.TestCase):
         hs = [{"host": "a.example.com", "ips": ["192.0.2.1"], "cve": [dict(CVE)]}]
         r = ipgroup.rollup(ipgroup.scanner_items(hs, rtools._findings), hs)[0]
         self.assertEqual(ipgroup.label(r), "a.example.com")
+        cdn = [{"host": "cdn.example.com", "ips": ["192.0.2.1", "192.0.2.2"], "cve": [dict(CVE)]}]
+        r = ipgroup.rollup(ipgroup.scanner_items(cdn, rtools._findings), cdn)[0]
+        self.assertEqual(ipgroup.label(r), "cdn.example.com")          # egy név több IP-vel: a név látszik
 
     def test_critical_counts_unique_ip_finding_pairs(self):
         hs = portal_hosts()
@@ -68,6 +71,14 @@ class IpGroupTest(unittest.TestCase):
                                "ai": {"summary": "x", "conclusions": concl}}, hs, lang="en")
         self.assertIn("Conclusions (2)", h)
         self.assertIn("End-of-life CentOS", h)
+
+    def test_agent_findings_same_ip_different_text_stay_separate(self):
+        hs = [{"host": "a.example.com", "ips": ["192.0.2.5"]}, {"host": "b.example.com", "ips": ["192.0.2.5"]}]
+        concl = [{"severity": "critical", "host": "a.example.com", "title": "Apache mod_proxy SSRF (CVE-2021-40438)"},
+                 {"severity": "high", "host": "b.example.com", "title": "Shared host exposes FTP and CVE-2021-40438"},
+                 {"severity": "high", "host": "a.example.com", "title": "Shared host exposes FTP and CVE-2021-40438"}]
+        self.assertEqual(len(ipgroup.rollup(concl, hs, per_ip=True)), 2)
+        self.assertEqual(len(ipgroup.pairs(concl, hs)), 1)          # a számlálóban egy (IP, CVE) pár
 
     def test_reports_show_grouped_row(self):
         hs = portal_hosts()

@@ -292,7 +292,7 @@ def _hex(col) -> str:
 
 def _names(f: dict, S, lang: str) -> Paragraph:
     """Összevont sor host-cellája: egy névnél a név, többnél „1 IP · 150 név” + IP és néhány minta-név."""
-    if len(f.get("names") or []) <= 1 and len(f.get("ips") or []) <= 1:
+    if len(f.get("names") or []) <= 1:
         return Paragraph(E(_t(f.get("host") or "")), S["mono"])
     ips = ", ".join(f["ips"][:2]) + (f" +{len(f['ips']) - 2}" if len(f["ips"]) > 2 else "")
     return Paragraph(f'<font name="IBMPlexMono-500">{E(ipgroup.label(f, lang))}</font><br/>'
@@ -302,7 +302,7 @@ def _names(f: dict, S, lang: str) -> Paragraph:
 def _card(f: dict, S, lang: str = "hu") -> KeepTogether:
     sev = f.get("severity") or "info"
     col = SEV.get(sev, SEV["info"])
-    multi = len(f.get("names") or []) > 1 or len(f.get("ips") or []) > 1
+    multi = len(f.get("names") or []) > 1
     who = (f'{ipgroup.label(f, lang)} · {", ".join(f["ips"][:3])}' if multi else f.get("host") or "")
     head = Paragraph(f'<font name="ChakraPetch-700" color="{_hex(SEV_TXT.get(sev, col))}">{E(sev.upper())}</font>'
                      f'&nbsp;&nbsp;&nbsp;<font name="IBMPlexMono-500" size="8.4" color="#0b1726">{E(_t(who))}</font>',
