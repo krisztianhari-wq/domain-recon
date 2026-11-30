@@ -26,6 +26,19 @@ class AiReportTest(unittest.TestCase):
         self.assertTrue(report.build_pdf(self.scan(), [], lang="en").startswith(b"%PDF"))
         self.assertNotIn("AI Recon", report.build_html({"id": "x", "domain": "example.com"}, []))
 
+    def test_ai_only_preset(self):
+        sc = {**self.scan(), "posture": {"spf_ok": True}}
+        hosts = [{"host": "a.example.com", "alive": True, "ports": [{"port": 443}]}]
+        h = report.build_html(sc, hosts, lang="en", focus="ai")
+        self.assertIn("AI Recon assessment", h)
+        self.assertNotIn("SPF", h)
+        self.assertNotIn("a.example.com</", h.split("AI Recon assessment")[0])
+        self.assertIn("AI assessment only", h)
+        self.assertTrue(report.build_pdf(sc, hosts, lang="en", focus="ai").startswith(b"%PDF"))
+        plain = {"id": "x", "domain": "example.com", "posture": {"spf_ok": True}}
+        self.assertIn("SPF", report.build_html(plain, hosts, focus="ai"))      # AI nélkül a teljes riport
+        self.assertNotIn("Csak AI", report.build_html(plain, hosts))
+
     def test_scanner_criticals_reach_the_summary_prompt(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)

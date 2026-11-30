@@ -42,7 +42,7 @@
       not_rescanned: "Most nem lett újraszkennelve (nincs mihez hasonlítani)",
       diff: "Változás az előző futáshoz", diff_none: "Nincs változás az előző futáshoz képest.",
       new_hosts: "Új hostok", gone_hosts: "Eltűnt hostok", changed: "Változott",
-      links_inv: "Leltár a klasszikus nézetben", links_graph: "Kapcsolati gráf", links_rep: "Részletes riport",
+      links_inv: "Leltár a klasszikus nézetben", links_graph: "Kapcsolati gráf", links_rep: "Részletes riport", links_ai: "AI-riport", links_ai_pdf: "AI-riport PDF",
       foot: "Csak engedélyezett célpontra · a futás költséggel jár",
       k: { goal: "CÉL", tool: "ESZKÖZ", note: "AI", find: "LELET", done: "KÉSZ", stop: "STOP", ref: "ELUTASÍTVA", sum: "RIPORT", deleg: "ALAGENS", dec: "DÖNTÉS" },
       f_all: "Mind", f_dec: "Döntések", next: "következik",
@@ -86,7 +86,7 @@
       not_rescanned: "Not re-scanned this time (nothing to compare)",
       diff: "Changes since the previous run", diff_none: "Nothing changed since the previous run.",
       new_hosts: "New hosts", gone_hosts: "Gone hosts", changed: "Changed",
-      links_inv: "Inventory in the classic view", links_graph: "Relationship graph", links_rep: "Detailed report",
+      links_inv: "Inventory in the classic view", links_graph: "Relationship graph", links_rep: "Detailed report", links_ai: "AI report", links_ai_pdf: "AI report PDF",
       foot: "Authorized targets only · runs cost money",
       k: { goal: "GOAL", tool: "TOOL", note: "AI", find: "FINDING", done: "DONE", stop: "STOP", ref: "REFUSED", sum: "REPORT", deleg: "SUB-AGENT", dec: "DECISION" },
       f_all: "All", f_dec: "Decisions", next: "next",
@@ -405,7 +405,9 @@
     $("#live").classList.toggle("hide", !run.live);
     const links = `<a class="ai-btn ghost" href="/#${esc(run.id)}">${esc(t.links_inv)}</a>` +
       `<a class="ai-btn ghost" href="/graph#${esc(run.id)}">${esc(t.links_graph)}</a>` +
-      `<a class="ai-btn ghost" href="/report?id=${esc(run.id)}&lang=${lang}">${esc(t.links_rep)}</a>`;
+      `<a class="ai-btn ghost" href="/report?id=${esc(run.id)}&lang=${lang}">${esc(t.links_rep)}</a>` +
+      (run.summary ? `<a class="ai-btn" href="/report?id=${esc(run.id)}&lang=${lang}&focus=ai">${esc(t.links_ai)}</a>` +
+        `<a class="ai-btn ghost" href="/api/export/${esc(run.id)}.pdf?lang=${lang}&focus=ai">${esc(t.links_ai_pdf)}</a>` : "");
     $("#links").innerHTML = links;
   }
 

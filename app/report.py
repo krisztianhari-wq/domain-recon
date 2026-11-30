@@ -38,6 +38,11 @@ def _ai_blocks(md: str) -> list[tuple[str, str]]:
     return out
 
 
+def _has_ai(scan: dict) -> bool:
+    ai = scan.get("ai") or {}
+    return bool(ai.get("summary") or ai.get("conclusions"))
+
+
 def _ai_conclusions(ai: dict) -> list[dict]:
     return sorted(ai.get("conclusions") or [], key=lambda f: _SEV_ORDER.get(f.get("severity"), 5))
 
@@ -651,7 +656,7 @@ _RT = {
    "th_port":"Port","th_svc":"Szolgáltatás","th_detail":"Részlet","th_rtt":"RTT","tls_san":"TLS SAN",
    "p_silent":"nem válaszol – nem megerősített",
    "footer":"sadrobot · domain-recon · csak engedélyezett célpontra",
-   "pr_full":"Teljes","pr_cve":"Csak CVE","pr_php":"PHP CVE","pr_apache":"Apache CVE","pr_conf":"Confluence CVE"},
+   "pr_full":"Teljes","pr_ai":"Csak AI-elemzés","pr_cve":"Csak CVE","pr_php":"PHP CVE","pr_apache":"Apache CVE","pr_conf":"Confluence CVE"},
  "en": {"doc":"domain-recon report","title":"Reconnaissance report —","back":"← Back",
    "print":"Print","pdf":"Download PDF","md":"Markdown","content":"Content",
    "passive":"passive","active":"active","cve":"CVE",
@@ -668,7 +673,7 @@ _RT = {
    "th_port":"Port","th_svc":"Service","th_detail":"Detail","th_rtt":"RTT","tls_san":"TLS SAN",
    "p_silent":"no response – unconfirmed",
    "footer":"sadrobot · domain-recon · authorised targets only",
-   "pr_full":"Full","pr_cve":"CVE only","pr_php":"PHP CVE","pr_apache":"Apache CVE","pr_conf":"Confluence CVE"},
+   "pr_full":"Full","pr_ai":"AI assessment only","pr_cve":"CVE only","pr_php":"PHP CVE","pr_apache":"Apache CVE","pr_conf":"Confluence CVE"},
 }
 # preset -> (focus, cve-szűrő)
 _PRESETS = [("full", ("full", "")), ("cve", ("cve", "")), ("php", ("cve", "php")),
@@ -827,7 +832,9 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
 def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "full", cve: str = "") -> str:
     t = _RT.get(lang, _RT["hu"])
     lang = lang if lang in _RT else "hu"
-    focus = "cve" if focus == "cve" else "full"
+    focus = focus if focus in ("cve", "ai") else "full"
+    if focus == "ai" and not _has_ai(scan):        # csak AI Recon futásnál van mit mutatni
+        focus = "full"
     domain = scan.get("domain", "")
     p = scan.get("posture") or {}
     wc = scan.get("wildcard") or []
@@ -845,7 +852,7 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
         + stat(t["st_ports"], n_ports) + (stat(t["st_cve"], n_cve) if n_cve else "")
 
     posture = ""
-    if p and focus != "cve":
+    if p and focus == "full":
         def ok(v):
             return f'<span class="ok">{t["present"]}</span>' if v else f'<span class="no">{t["missing"]}</span>'
         posture = (f'<h2>{t["posture"]}</h2><ul class="post">'
@@ -868,9 +875,11 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
         if wc:
             posture += f'<p class="warn">{t["wildcard"]}: {E(", ".join(wc))}</p>'
 
-    seo_html = _seo_html(scan.get("seo"), lang) if focus != "cve" else ""
+    seo_html = _seo_html(scan.get("seo"), lang) if focus == "full" else ""
     cvefilter = cve.strip()
-    if focus == "cve":
+    if focus == "ai":
+        body = ""
+    elif focus == "cve":
         shown = [h for h in hosts if any(_cve_match(v, cvefilter) for v in (h.get("cve") or []))]
         shown.sort(key=lambda h: h["host"])
         body = ("".join(_host_html(h, t, lang, "cve", cvefilter) for h in shown)
@@ -895,7 +904,7 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
         + _link(f"/report?id={E(sid)}&lang=en&focus={focus}&cve={E(cvefilter)}", "EN", lang == "en")
     presetbar = "".join(_link(f"/report?id={E(sid)}&lang={lang}&focus={fc}&cve={E(cf)}",
                               t["pr_" + name], focus == fc and cvefilter.lower() == cf.lower())
-                        for name, (fc, cf) in _PRESETS)
+                        for name, (fc, cf) in ([("ai", ("ai", ""))] if _has_ai(scan) else []) + _PRESETS)
 
     return f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
@@ -931,7 +940,9 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether
 
     t = _RT.get(lang, _RT["hu"])
-    focus = "cve" if focus == "cve" else "full"
+    focus = focus if focus in ("cve", "ai") else "full"
+    if focus == "ai" and not _has_ai(scan):        # csak AI Recon futásnál van mit mutatni
+        focus = "full"
     cvefilter = (cve or "").strip()
     DARK, ACCENT, MUTED = colors.HexColor("#0E2733"), colors.HexColor("#0B8FA0"), colors.HexColor("#6a7b89")
     SEVC = {"critical": colors.HexColor("#c0392b"), "high": colors.HexColor("#c0392b"),
@@ -996,7 +1007,7 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
         story.append(Spacer(1, 8))
 
     p = scan.get("posture") or {}
-    if p and focus != "cve":
+    if p and focus == "full":
         story.append(Paragraph(E(t["posture"]), S["h2"]))
         def ok(v):
             return t["present"] if v else t["missing"]
@@ -1013,7 +1024,7 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
             story.append(Paragraph(f'<b>{E(lab)}:</b> {E(val)}', S["n"]))
         if scan.get("wildcard"):
             story.append(Paragraph(f'<b>{t["wildcard"]}:</b> {E(", ".join(scan["wildcard"]))}', S["n"]))
-    sv = _seo_view(scan.get("seo"), lang) if focus != "cve" else None
+    sv = _seo_view(scan.get("seo"), lang) if focus == "full" else None
     if sv:
         story.append(Paragraph(E(sv["T"]["h"]), S["h2"]))
         for st in sv["sites"]:
@@ -1055,7 +1066,7 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
                                     f'{E(_fl(v, lang, "title"))}{cveid}{ev}', S["find"]))
         finds(verc, t["cve_ver"])
         finds(fpc, t["cve_fp"])
-        if focus != "cve":
+        if focus == "full":
             if h.get("tech"):
                 fl.append(Paragraph(f'<b>{t["tech"]}:</b> {E(", ".join(h["tech"]))}', S["n"]))
             finds(h.get("vuln") or [], t["vuln"])
@@ -1104,7 +1115,9 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
         fl.append(Spacer(1, 8))
         return KeepTogether(fl)
 
-    if focus == "cve":
+    if focus == "ai":
+        pass                                    # csak az AI-elemzés (fent) – egyszerűsített riport
+    elif focus == "cve":
         shown = sorted([h for h in hosts if any(_cve_match(v, cvefilter) for v in (h.get("cve") or []))], key=lambda h: h["host"])
         story.append(Paragraph(t["cve"], S["h2"]))
         if shown:
