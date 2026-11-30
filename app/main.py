@@ -442,6 +442,20 @@ async def api_scan_cve(scan_id: str):
     return {"id": scan_id, "cve": "running"}
 
 
+@app.post("/api/scan/{scan_id}/disco")
+async def api_scan_disco(scan_id: str):
+    """Önálló fázis: content discovery (célzott, szolgáltatás-tudatos útfelderítés) az élő hostokon."""
+    s = db.get_scan(scan_id)
+    if not s:
+        raise HTTPException(404, "Nincs ilyen vizsgálat.")
+    if s["status"] in ("queued", "running"):
+        raise HTTPException(409, "A passzív fázis még fut.")
+    if s.get("disco_status") in ("queued", "running"):
+        raise HTTPException(409, "A content discovery már fut.")
+    engine.start_disco(db, scan_id)
+    return {"id": scan_id, "disco": "running"}
+
+
 @app.post("/api/scan/{scan_id}/svc")
 async def api_scan_svc(scan_id: str):
     """Önálló fázis: kitett AI / low-code és monitoring eszközök felismerése az élő hostokon."""

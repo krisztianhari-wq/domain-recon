@@ -252,3 +252,4 @@ th[data-tip],td[data-tip]{text-decoration:underline dotted var(--color-text-mute
 .exth{margin:14px 0 4px;font:600 14px var(--font)}.extlist{display:flex;flex-wrap:wrap;gap:4px}
 .extlist .tag.muted{opacity:.5}
 .ai-link{height:32px;padding:0 12px;font-weight:600;color:var(--color-primary)}
+.card.suggest{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}

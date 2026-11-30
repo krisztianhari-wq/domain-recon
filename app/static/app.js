@@ -289,7 +289,7 @@ async function tick() {
   try { s = await (await fetch(`/api/scan/${current}`, {cache: "no-store"})).json(); }
   catch (e) { return; }
   scan = s; hosts = s.hosts || [];
-  renderProgress(s); renderActive(s); renderCve(s); renderSvc(s); renderExt(s); renderLookalike(s); renderSeo(s); renderSubdomains(s); renderScanpick(s); renderStats(); renderPosture(s); renderHosts();
+  renderProgress(s); renderActive(s); renderCve(s); renderSvc(s); renderDisco(s); renderExt(s); renderLookalike(s); renderSeo(s); renderSubdomains(s); renderScanpick(s); renderStats(); renderPosture(s); renderHosts();
   $("#md").href = `/report?id=${current}&lang=${LANG}`;   // nyomtatható PDF-jelentés (a UI nyelvén)
   $("#md").target = "_blank";
   $("#xlsx").href = `/api/export/${current}.xlsx`;
@@ -299,11 +299,11 @@ async function tick() {
   const passiveDone = ["done", "error", "canceled"].includes(s.status);
   const activeIdle = !["queued", "running"].includes(s.active_status);
   const cveIdle = !["queued", "running"].includes(s.cve_status);
-  const svcIdle = !["queued", "running"].includes(s.svc_status);
+  const svcIdle = !(["queued", "running"].includes(s.svc_status) || ["queued", "running"].includes(s.disco_status));
   const subIdle = !["queued", "running"].includes(s.sub_status);
   const seoIdle = !["queued", "running"].includes(s.seo_status) && !["queued", "running"].includes(s.lk_status)
     && !Object.values(s.ext || {}).some(x => x && x.status === "running");
-  if (passiveDone && activeIdle && cveIdle && svcIdle && subIdle && seoIdle) { stopPoll(); $("#go").disabled = false; $("#activego").disabled = false; $("#cvego").disabled = false; $("#svcgo").disabled = false; $("#seogo").disabled = false; $("#subgo").disabled = false; loadHistory(); }
+  if (passiveDone && activeIdle && cveIdle && svcIdle && subIdle && seoIdle) { stopPoll(); $("#go").disabled = false; $("#activego").disabled = false; $("#cvego").disabled = false; $("#svcgo").disabled = false; $("#discogo").disabled = false; $("#seogo").disabled = false; $("#subgo").disabled = false; loadHistory(); }
 }
 
 function renderCve(s) {
@@ -430,6 +430,48 @@ function renderSvc(s) {
   }
 }
 
+async function startDisco() {   // content discovery az élő hostokon
+  if (!current) return;
+  $("#discogo").disabled = true;
+  try {
+    const r = await fetch(`/api/scan/${current}/disco`, {method: "POST"});
+    if (!r.ok) { const e = await r.json().catch(() => ({})); alert(e.detail || t("err_start")); $("#discogo").disabled = false; return; }
+    startPoll();
+  } catch (e) { alert(t("err_start")); $("#discogo").disabled = false; }
+}
+
+// „ajánlja fel, ha van értelme”: API-gateway / admin-termék / szokatlan web-port a leltárban
+function discoWorthwhile() {
+  const re = /tyk|kong|spring|actuator|wordpress|apigw|gateway|api-?gw|traefik|apisix|portal|admin|dashboard/i;
+  return hosts.some(h => h.alive && (
+    (h.svc || []).some(v => re.test(v.product || "")) ||
+    (h.tech || []).some(x => re.test(x)) ||
+    re.test(h.host) ||
+    (h.ports || []).some(p => ![80, 443].includes(p.port) && (p.http || p.tls))
+  ));
+}
+
+function renderDisco(s) {
+  const passiveDone = ["done", "error", "canceled"].includes(s.status);
+  $("#discocard").classList.toggle("hide", !passiveDone || s.status === "error");
+  const running = ["queued", "running"].includes(s.disco_status);
+  $("#discogo").disabled = running;
+  $("#discogo").textContent = running ? t("disco_running") : (s.disco_status === "done" ? t("disco_done") + " · " + t("disco_go") : t("disco_go"));
+  const hint = $("#disco-hint");
+  const worth = s.disco_status === "none" && discoWorthwhile();
+  hint.classList.toggle("hide", !worth);
+  if (worth) hint.textContent = t("disco_suggest");
+  $("#discocard").classList.toggle("suggest", worth);
+  $("#discoprog").classList.toggle("hide", !running);
+  if (running) {
+    const fill = $("#dprogbar").querySelector("i");
+    const pct = s.disco_total ? Math.round(s.disco_done / s.disco_total * 100) : 0;
+    fill.style.width = pct + "%";
+    $("#dstage").textContent = t("disco_scanning");
+    $("#dprogtxt").textContent = `${s.disco_done || 0} / ${s.disco_total || 0}`;
+  }
+}
+
 function renderSubdomains(s) {   // csak domain-leltárnál (hostlist) látható, a passzív után
   const isHostlist = s.opts && s.opts.target_kind === "hostlist";
   const passiveDone = ["done", "error", "canceled"].includes(s.status);
@@ -516,7 +558,8 @@ function renderActive(s) {
 // Egy sima nyitott port (pl. 22/SSH, 25/SMTP) önmagában NEM tesz egy hostot kitetté.
 function hasSvc(h) { return !!(h.svc && h.svc.length); }
 function svcNotable(h) { return !!(h.svc && h.svc.some(x => ["critical", "high"].includes(x.severity))); }
-function isExposed(h) { return !!((h.exposed_flags && h.exposed_flags.length) || (h.vuln && h.vuln.length) || (h.cve && h.cve.length) || svcNotable(h)); }
+function discoNotable(h) { return !!(h.disco && h.disco.some(x => ["critical", "high", "medium"].includes(x.severity))); }
+function isExposed(h) { return !!((h.exposed_flags && h.exposed_flags.length) || (h.vuln && h.vuln.length) || (h.cve && h.cve.length) || svcNotable(h) || discoNotable(h)); }
 function hasTakeover(h) { return h.takeover && h.takeover.service; }
 
 function renderStats() {
@@ -647,6 +690,7 @@ function badges(h) {
   (h.cve || []).forEach(v => { const c = cvex(v); b += `<span class="bdg ${SEVCLS[v.severity] || "bad"}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}${c}</span>`; });
   (h.vuln || []).forEach(v => { b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}</span>`; });
   (h.svc || []).forEach(v => { const c = cvex(v); const vs = v.version ? " " + esc(v.version) : ""; b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.product)}${vs}${c}</span>`; });
+  (h.disco || []).filter(v => v.severity !== "info").forEach(v => { b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(fl(v, "title"))}</span>`; });
   if (h.wildcard) b += `<span class="bdg" data-tip="${esc(explainRec("wildcard"))}">${t("wild")}</span>`;
   (h.exposed_flags || []).forEach(f => { b += `<span class="bdg warn" data-tip="${esc(explainRec("exposed"))}">${esc(f)}</span>`; });
   return b;
@@ -833,6 +877,7 @@ $("#allgo").addEventListener("click", startAll);
 $("#activego").addEventListener("click", startActive);
 $("#cvego").addEventListener("click", startCve);
 $("#svcgo").addEventListener("click", startSvc);
+$("#discogo").addEventListener("click", startDisco);
 $("#lkgo").addEventListener("click", startLookalike);
 ["related", "code", "cloud", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
 $("#seogo").addEventListener("click", startSeo);

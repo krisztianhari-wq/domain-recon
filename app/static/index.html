@@ -231,6 +231,18 @@
     </div>
   </section>
 
+  <section class="card hide" id="discocard">
+    <div class="row">
+      <div><h2 data-i18n="disco_title">Content discovery (útfelderítés)</h2><p class="sub" data-i18n="disco_help">Az élő hostokon célzott, szolgáltatás-tudatos GET-ek: health, API-leírás, OIDC/OAuth-metaadat, gyakori admin/konzol + a felismert termékhez illő utak (Tyk control API, Spring Actuator, WordPress REST). Alap-404-tudatos; nem szótáras brute, nem kihasználás.</p></div>
+      <button class="btn primary go" id="discogo" type="button" data-i18n="disco_go">Content discovery indítása</button>
+    </div>
+    <p class="note hide" id="disco-hint"></p>
+    <div class="prog hide" id="discoprog">
+      <div class="progmeta"><span><span class="stage-chip" id="dstage">–</span> · <span id="dprogtxt">0 / 0</span></span></div>
+      <div class="progbar" id="dprogbar"><i></i></div>
+    </div>
+  </section>
+
   <section class="card hide" id="seocard">
     <div class="row">
       <div><h2 data-i18n="seo_title">SEO / AI-láthatóság</h2><p class="sub" data-i18n="seo_help">Csak a kiválasztott webhelyeken: indexelhetőség, átirányítás, canonical, meta, hreflang, strukturált adat, tartalom JS nélkül, robots/sitemap/llms.txt, AI-crawlerek hozzáférése. Az alapértelmezés a domain fő webhelye.</p></div>

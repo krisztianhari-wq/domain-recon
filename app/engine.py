@@ -27,7 +27,7 @@ import time
 import httpx
 
 from . import enrich
-from . import brandefense, extdisc
+from . import brandefense, discovery, extdisc
 from . import fingerprint as fp
 from . import netchecks as nc
 from . import cveintel
@@ -847,6 +847,50 @@ class Engine:
             return []
 
 
+    async def run_disco(self, hosts: list[str] | None = None):
+        """Content discovery: az élő hostokon célzott, szolgáltatás-tudatos útfelderítés (GET-only, alap-404-tudatos).
+        A találatok a host `disco` mezőjébe és – a többi fázissal egységesen – a vuln-megjelenítőbe kerülnek."""
+        self.db.set_status(self.id, "done", disco_status="running")
+        self.db.set_disco_progress(self.id, "disco", 0, 0)
+        _ENGINES[self.id] = self
+        try:
+            only = set(hosts) if hosts is not None else None
+            inv = {h["host"]: h for h in self.db.hosts(self.id)}
+            targets = [(h, d) for h, d in inv.items() if d.get("alive") and (only is None or h in only)]
+            cap = int(os.getenv("RECON_DISCO_MAX_HOSTS", "80"))
+            if only is None and len(targets) > cap:
+                targets = targets[:cap]
+            total = len(targets)
+            self.db.set_disco_progress(self.id, "disco", 0, total)
+            sem = asyncio.Semaphore(max(self.hc, LIGHT_HOSTS))
+            done = 0
+            async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=False, verify=False) as client:
+
+                async def one(host: str, d: dict):
+                    nonlocal done
+                    async with sem, self._gsem:
+                        self._check()
+                        try:
+                            findings = await discovery.discover_host(client, {**d, "host": host}, timeout=self.ftimeout)
+                        except Cancelled:
+                            raise
+                        except Exception:  # noqa: BLE001
+                            findings = []
+                    d["disco"] = findings
+                    self.db.update_host_fields(self.id, host, {"disco": findings})
+                    done += 1
+                    self.db.set_disco_progress(self.id, "disco", done, total)
+
+                await asyncio.gather(*(one(h, d) for h, d in targets))
+            self.db.set_disco_progress(self.id, "done", 1, 1)
+            self.db.set_status(self.id, "done", disco_status="done")
+        except Cancelled:
+            self.db.set_status(self.id, "done", disco_status="canceled")
+        except Exception as e:  # noqa: BLE001
+            self.db.set_status(self.id, "done", disco_status="error", error=f"{e.__class__.__name__}: {e}"[:300])
+        finally:
+            _ENGINES.pop(self.id, None)
+
     async def run_seo(self, full: list[str], quick: list[str]):
         """Önálló fázis: SEO / AI-láthatóság a kiválasztott webhelyeken (teljes audit) és a többi jelöltön
         (gyors átfutás). Domain-szintű eredmény a scans.seo JSON-ban. GET-only, kíméletes, saját UA."""
@@ -920,6 +964,13 @@ def start_cve(db, scan_id: str) -> Engine:
     s = db.get_scan(scan_id)
     eng = Engine(db, scan_id, s["domain"], s.get("opts") or {})
     asyncio.create_task(eng.run_cve())
+    return eng
+
+
+def start_disco(db, scan_id: str) -> Engine:
+    s = db.get_scan(scan_id)
+    eng = Engine(db, scan_id, s["domain"], s.get("opts") or {})
+    asyncio.create_task(eng.run_disco())
     return eng
 
 

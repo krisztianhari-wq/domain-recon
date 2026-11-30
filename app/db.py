@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS scans(
   svc_stage  TEXT,
   svc_done   INTEGER DEFAULT 0,
   svc_total  INTEGER DEFAULT 0,
+  disco_status TEXT DEFAULT 'none',  -- content discovery (célzott útfelderítés): none|queued|running|done|error|canceled
+  disco_stage  TEXT,
+  disco_done   INTEGER DEFAULT 0,
+  disco_total  INTEGER DEFAULT 0,
   seo_status TEXT DEFAULT 'none',    -- külön indítható SEO / AI-láthatóság fázis: none|queued|running|done|error|canceled
   seo_stage  TEXT,
   seo_done   INTEGER DEFAULT 0,
@@ -87,6 +91,8 @@ class DB:
             "sub_done": "INTEGER DEFAULT 0", "sub_total": "INTEGER DEFAULT 0",
             "svc_status": "TEXT DEFAULT 'none'", "svc_stage": "TEXT",
             "svc_done": "INTEGER DEFAULT 0", "svc_total": "INTEGER DEFAULT 0",
+            "disco_status": "TEXT DEFAULT 'none'", "disco_stage": "TEXT",
+            "disco_done": "INTEGER DEFAULT 0", "disco_total": "INTEGER DEFAULT 0",
             "seo_status": "TEXT DEFAULT 'none'", "seo_stage": "TEXT",
             "seo_done": "INTEGER DEFAULT 0", "seo_total": "INTEGER DEFAULT 0", "seo": "TEXT",
             "lk_status": "TEXT DEFAULT 'none'", "lk_done": "INTEGER DEFAULT 0", "lk_total": "INTEGER DEFAULT 0",
@@ -109,6 +115,7 @@ class DB:
                     "cve_status", "cve_stage", "cve_done", "cve_total",
                     "sub_status", "sub_stage", "sub_done", "sub_total",
                     "svc_status", "svc_stage", "svc_done", "svc_total",
+                    "disco_status", "disco_stage", "disco_done", "disco_total",
                     "seo_status", "seo_stage", "seo_done", "seo_total"}
 
     def set_status(self, scan_id: str, status: str, **fields) -> None:
@@ -151,6 +158,11 @@ class DB:
 
     def set_svc_progress(self, scan_id: str, stage: str, done: int, total: int) -> None:
         self._cx.execute("UPDATE scans SET svc_stage=?,svc_done=?,svc_total=? WHERE id=?",
+                         (stage, done, total, scan_id))
+        self._cx.commit()
+
+    def set_disco_progress(self, scan_id: str, stage: str, done: int, total: int) -> None:
+        self._cx.execute("UPDATE scans SET disco_stage=?,disco_done=?,disco_total=? WHERE id=?",
                          (stage, done, total, scan_id))
         self._cx.commit()
 

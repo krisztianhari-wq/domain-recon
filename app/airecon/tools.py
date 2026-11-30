@@ -120,6 +120,14 @@ TOOLS = [
      "description": "Identify exposed AI, low-code and monitoring tools (Ollama, Open WebUI, Flowise, Langflow, n8n, "
                     "Grafana, Prometheus, Portainer, ...) on the given hosts: version, open access, known CVEs.",
      "input_schema": _schema({"hosts": _HOSTS})},
+    {"name": "content_discovery",
+     "description": "Service-aware path/content discovery on the given hosts (GET only, baseline-404 aware): probes a "
+                    "targeted set of high-signal paths (health, API docs, OIDC/OAuth metadata, common admin/consoles) "
+                    "plus product-specific paths inferred from the fingerprint (e.g. Tyk control API, Spring Actuator, "
+                    "WordPress REST). Reports reachable paths that differ from the host's 404 baseline and flags admin/"
+                    "control surfaces on the public edge. Worth running on API gateways, admin panels, and live web "
+                    "hosts with an unclear role; it does not brute-force large wordlists.",
+     "input_schema": _schema({"hosts": _HOSTS})},
 ]
 TOOL_NAMES = [t["name"] for t in TOOLS]
 
@@ -127,7 +135,7 @@ TOOL_NAMES = [t["name"] for t in TOOLS]
 # ------------------------------- segédek -------------------------------
 def _findings(d: dict) -> list[dict]:
     out = []
-    for kind in ("vuln", "cve", "svc"):
+    for kind in ("vuln", "cve", "svc", "disco"):
         for f in d.get(kind) or []:
             out.append({"kind": kind, "id": f.get("id"), "severity": f.get("severity"),
                         "title": f.get("title_en") or f.get("title"), "cve": f.get("cve"),
@@ -386,11 +394,17 @@ async def _svc(ctx, a):
     return _phase_result(ctx, hosts, skipped)
 
 
+async def _disco(ctx, a):
+    hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    await ctx.engine().run_disco(hosts=hosts)
+    return _phase_result(ctx, hosts, skipped)
+
+
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
              "dns_probe": _dns_probe, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
              "cloud_buckets": lambda c, a: _ext(c, "cloud", a), "code_search": lambda c, a: _ext(c, "code", a),
              "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
-             "cve_check": _cve, "exposed_tools": _svc}
+             "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:
