@@ -125,4 +125,31 @@ class CarryOverTest(unittest.TestCase):
         self.assertIn("ssh.example.com", txt)                # nem-webes port → újraellenőrzendő
         self.assertNotIn("www.example.com", txt)
         self.assertIn("Old SSH", txt)
+        self.assertIn("discover_subdomains", txt)            # a felderítés ilyenkor is kötelező
         self.assertEqual(asyncio.run(rn._carry_over(db, st, "ai-00000000a1", Eng())), "")   # nincs előző
+
+    def test_union_of_previous_runs(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        db = dbm.DB(os.path.join(d.name, "t.db"))
+        self.addCleanup(db.close)
+        st = Store(db)
+        for i, hosts in enumerate((["a.example.com", "b.example.com"], ["a.example.com"]), 1):   # a 2. futás hiányos
+            rid = f"ai-00000000b{i}"
+            db.create_scan(rid, "example.com", {})
+            st.create_run(rid, rid, ["example.com"], "claude-opus-5-5", 10, {}, "x")
+            for h in hosts:
+                db.upsert_host(rid, h, {"alive": True, "ai_depth": 1})
+            st.update_run(rid, status="done", snapshot={h: {"alive": True, "ports": [], "findings": []} for h in hosts})
+            st.cx.execute("UPDATE ai_runs SET started=? WHERE id=?", (1000 + i, rid))
+        db.create_scan("ai-00000000b3", "example.com", {})
+        st.create_run("ai-00000000b3", "ai-00000000b3", ["example.com"], "claude-sonnet-5-5", 10, {}, "x")
+        got = []
+
+        class Eng:
+            async def add_hosts(self, hosts, ips=(), extra=None):
+                got.extend(hosts)
+                return {"added": hosts}
+
+        asyncio.run(rn._carry_over(db, st, "ai-00000000b3", Eng()))
+        self.assertEqual(sorted(got), ["a.example.com", "b.example.com"])

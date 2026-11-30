@@ -53,16 +53,23 @@ def default_anon(domains: list[str]) -> bool:
 
 PREV_MAX_HOSTS = 400        # az előző futásból legfeljebb ennyi host kerül vissza a leltárba
 PREV_MAX_LEADS = 40
+PREV_RUNS = 3              # ennyi előző futás hostjainak uniója (egy hiányos futás hiánya így nem öröklődik)
 
 
 async def _carry_over(db, store: Store, run_id: str, engine) -> str:
     """Az előző (lezárt, pillanatképes) futás ugyanezekre a seedekre: az élő hostjai visszakerülnek a leltárba
     (a passzív források futásonként mást adnak, így nem esnek ki), és a kickoff megkapja a korábbi leleteket és a
     nem-webes portú hostokat újraellenőrzésre (2026-11-30, Krisz: a Sonnet ne kezdjen nulláról). -> kickoff-kiegészítés."""
-    prev = store.previous_run(run_id)
-    if not prev:
+    prevs = store.previous_runs(run_id, PREV_RUNS)
+    if not prevs:
         return ""
-    old = [h for h in db.hosts(prev["id"]) if h.get("alive")][:PREV_MAX_HOSTS]
+    prev = prevs[0]
+    seen: dict[str, dict] = {}
+    for p in prevs:                                  # az újabb futás rekordja nyer
+        for h in db.hosts(p["id"]):
+            if h.get("alive") and h["host"] not in seen:
+                seen[h["host"]] = h
+    old = list(seen.values())[:PREV_MAX_HOSTS]
     by_depth: dict[int, list[str]] = {}
     for h in old:
         by_depth.setdefault(max(1, Scope.depth(h)), []).append(h["host"])
@@ -72,20 +79,29 @@ async def _carry_over(db, store: Store, run_id: str, engine) -> str:
         hosts = [n for n in names if n not in ips]
         res = await engine.add_hosts(hosts, ips, extra={"ai_depth": depth, "found_by": "previous_run"})
         added += len(res.get("added") or [])
-    snap = prev.get("snapshot") or {}
+    snap: dict = {}
+    for p in reversed(prevs):                        # a legújabb pillanatkép írja felül a régebbit
+        snap.update(p.get("snapshot") or {})
     leads = sorted(h for h, v in snap.items() if v.get("findings") or any(p not in (80, 443) for p in v.get("ports") or []))
-    concl = [f"[{e['payload'].get('severity')}] {e['payload'].get('host')}: {e['payload'].get('title')}"
-             for e in store.events(prev["id"]) if e["kind"] == "finding"]
+    concl, keys = [], set()
+    for p in prevs:
+        for e in store.events(p["id"]):
+            k = (e["payload"].get("host"), e["payload"].get("title"))
+            if e["kind"] == "finding" and k not in keys:
+                keys.add(k)
+                concl.append(f"[{e['payload'].get('severity')}] {k[0]}: {k[1]}")
     when = time.strftime("%Y-%m-%d", time.gmtime(prev["started"]))
-    store.event(run_id, "note", {"text": f"Previous run {prev['id']} ({when}, {prev.get('model')}): {added} of its "
+    ids = ", ".join(p["id"] for p in prevs)
+    store.event(run_id, "note", {"text": f"Previous runs {ids} (latest {when}, {prev.get('model')}): {added} of their "
                                          f"{len(old)} alive hosts re-added to the inventory; {len(leads)} hosts to re-check."})
-    return (f"\nA previous run of these seeds exists ({when}, {prev.get('model')}, {len(snap)} hosts). {added} of its "
-            f"alive hosts were re-added to the inventory now (found_by=previous_run), so they are not missed if "
-            f"today's passive sources return fewer names. "
+    return (f"\n{len(prevs)} previous run(s) of these seeds exist (latest {when}, {prev.get('model')}). {added} alive "
+            f"hosts from them were re-added to the inventory now (found_by=previous_run), so they are not missed if "
+            f"today's passive sources return fewer names. They are an ADDITION, not a replacement: still run "
+            f"discover_subdomains (and dns_probe if it finds little) on the seeds first, to find new hosts. "
             f"Re-check these hosts first, they had findings or non-web ports last time: "
             f"{', '.join(leads[:PREV_MAX_LEADS]) or 'none'}"
             + (f" (+{len(leads) - PREV_MAX_LEADS} more)" if len(leads) > PREV_MAX_LEADS else "") + "."
-            + (f" Its conclusions were: {'; '.join(concl[:20])}. Confirm or revise them." if concl else ""))
+            + (f" Earlier conclusions: {'; '.join(concl[:20])}. Confirm or revise them." if concl else ""))
 
 
 def _kickoff(seeds: list[str], added: list[str], max_depth: int) -> str:

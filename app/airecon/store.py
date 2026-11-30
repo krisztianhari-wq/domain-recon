@@ -103,16 +103,24 @@ class Store:
 
     def previous_run(self, run_id: str) -> dict | None:
         """A legutóbbi korábbi, pillanatképpel lezárt futás ugyanazokra a seedekre (sorrendtől függetlenül)."""
+        runs = self.previous_runs(run_id, 1)
+        return runs[0] if runs else None
+
+    def previous_runs(self, run_id: str, limit: int = 3) -> list[dict]:
+        """A legutóbbi `limit` korábbi, pillanatképpel lezárt futás ugyanazokra a seedekre, újabb elöl."""
         cur = self.get_run(run_id)
         if not cur:
-            return None
+            return []
+        out = []
         rows = self.cx.execute("SELECT id FROM ai_runs WHERE id<>? AND started<=? AND snapshot IS NOT NULL "
                                "AND status IN ('done','partial') ORDER BY started DESC", (run_id, cur["started"]))
         for (rid,) in rows.fetchall():
             r = self.get_run(rid)
             if sorted(r["seeds"]) == sorted(cur["seeds"]):
-                return r
-        return None
+                out.append(r)
+                if len(out) >= limit:
+                    break
+        return out
 
     def event(self, run_id: str, kind: str, payload: dict, parent: int | None = None) -> int:
         cur = self.cx.execute("INSERT INTO ai_events(run_id,ts,kind,parent,payload) VALUES(?,?,?,?,?)",
