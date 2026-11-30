@@ -162,7 +162,8 @@ def _kickoff(seeds: list[str], added: list[str], max_depth: int) -> str:
 async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: float = 120,
                 model: str = DEFAULT_MODEL, effort: str = "medium", max_depth: int = DEFAULT_MAX_DEPTH,
                 allow_full: bool = False, anon: bool | None = None, client=None, log=None,
-                run_id: str | None = None, registry: dict | None = None) -> tuple[str, dict]:
+                run_id: str | None = None, registry: dict | None = None,
+                started_by: str | None = None) -> tuple[str, dict]:
     norm = [n for n in (normalize_target(s) for s in seeds) if n]
     if not norm:
         raise ValueError("no valid seed (domain or IP)")
@@ -174,11 +175,11 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
     run_id = run_id or new_run_id()
     use_anon = default_anon(domains) if anon is None else anon
     opts = {"target_kind": "hostlist", "target_hosts": domains, "target_ips": ips, "ai": True}
-    db.create_scan(run_id, (domains or ips)[0], opts)
+    db.create_scan(run_id, (domains or ips)[0], opts, started_by=started_by)
     store = Store(db)
     store.create_run(run_id, run_id, [v for _, v in norm], model, budget_usd,
                      {"minutes": minutes, "effort": effort, "max_depth": max_depth, "allow_full": allow_full,
-                      "anon": use_anon}, AUTH_TEXT)
+                      "anon": use_anon}, AUTH_TEXT, started_by=started_by)
     ctx = ToolContext(db, run_id, Scope([v for _, v in norm], max_depth), {"allow_full": allow_full})
     if client is None:
         import anthropic                       # a klasszikus recon nem igényli az SDK-t

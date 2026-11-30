@@ -13,7 +13,7 @@
     hu: {
       kicker: "Önjáró felderítés · LLM-ügynök", back: "← Recon",
       lead: "Megadod a célt és a keretet, az ügynök pedig magától dönti el, mit vizsgáljon: felderít, szkennel, ellenőriz, követi a nyomokat, és a végén angol riportot ír. Csak a beépített, GET-alapú ellenőrzéseket hívhatja; a hatókört a kód kényszeríti.",
-      chip_model: "modell", chip_tools: "eszköz", chip_scope: "CDN/felhő portscan tiltva",
+      started_by: "indította", chip_model: "modell", chip_tools: "eszköz", chip_scope: "CDN/felhő portscan tiltva",
       sp_none: "még nincs futás", sp_live: "élő futás", sp_last: "legutóbbi futás",
       sp_nums: (h, a, s, f) => `${h} host · ${a} él · ${s} szkennelt · ${f} lelet`,
       sp_leg: ["talált", "él", "szkennelt", "lelet", "CDN/felhő"], sp_depth: "mélység",
@@ -60,7 +60,7 @@
     en: {
       kicker: "Autonomous reconnaissance · LLM agent", back: "← Recon",
       lead: "Give it the targets and a budget; the agent decides on its own what to look at next: it discovers, scans, checks, follows leads, and writes an English report at the end. It can only call the built-in, GET-based checks, and the scope is enforced in code.",
-      chip_model: "model", chip_tools: "tools", chip_scope: "no port scans of CDN/cloud",
+      started_by: "started by", chip_model: "model", chip_tools: "tools", chip_scope: "no port scans of CDN/cloud",
       sp_none: "no runs yet", sp_live: "live run", sp_last: "latest run",
       sp_nums: (h, a, s, f) => `${h} hosts · ${a} alive · ${s} scanned · ${f} findings`,
       sp_leg: ["found", "alive", "scanned", "finding", "CDN/cloud"], sp_depth: "depth",
@@ -348,6 +348,7 @@
         <div class="r1"><span class="seeds">${esc((r.seeds || []).join(", "))}</span>${state(r.status)}${act}</div>
         <div class="bar"><i style="width:${(frac * 100).toFixed(1)}%"></i></div>
         <div class="meta"><span>${esc(when(r.started))}</span><span>${usd(r.spent_usd)} / ${usd(r.budget_usd)}</span></div>
+        ${r.started_by ? `<div class="meta"><span>${esc(t.started_by)}: ${esc(r.started_by)}</span></div>` : ""}
         ${crit ? `<div>${crit}</div>` : ""}</a>`;
     }).join("");
     if (status.running.length) setTimeout(() => { if (!currentRun) showList(); }, 6000);
@@ -430,6 +431,7 @@
     $("#rh-chips").innerHTML = `<span class="chip">${esc(t.chip_model)} <b>${esc(run.model)}</b></span>` +
       `<span class="chip">${esc(t.depth)} <b>${esc(o.max_depth)}</b></span>` +
       `<span class="chip">${esc(t.privacy)} <b>${o.anon ? "anon" : "—"}</b></span>` +
+      (run.started_by ? `<span class="chip">${esc(t.started_by)} <b>${esc(run.started_by)}</b></span>` : "") +
       (run.critical ? `<span class="crit-badge">${run.critical} ${esc(t.crit).toUpperCase()}</span>` : "");
     $("#rh-state").outerHTML = `<span class="state ${esc(run.status)}" id="rh-state">${esc(t.st[run.status] || run.status)}</span>`;
     const stop = $("#stop");

@@ -66,8 +66,15 @@ SEC_HEADERS = {
 }
 
 
+def norm_email(v) -> str | None:
+    """A proxy által ellenőrzött e-mail normalizálása (strip, lower, max 254, kell benne '@'); különben None."""
+    v = (v or "").strip().lower()
+    return v[:254] if "@" in v else None
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
+    request.state.started_by = None
     # a /healthz mindig átmegy (belső konténer-healthcheck, tetszőleges Host, proxy-titok nélkül)
     if request.url.path == "/healthz":
         return await call_next(request)
@@ -75,6 +82,8 @@ async def guard(request: Request, call_next):
     if PROXY_SECRET:
         if not hmac.compare_digest(request.headers.get("x-recon-proxy", ""), PROXY_SECRET):
             return PlainTextResponse("forbidden", status_code=403)
+        # a kezdeményező e-mailt csak ellenőrzött proxy-titok mellett fogadjuk el (különben a fejléc hamisítható)
+        request.state.started_by = norm_email(request.headers.get("x-auth-request-email"))
     # Host-fejléc ellenőrzés (ha konfigurálva)
     if ALLOWED:
         host = (request.headers.get("host") or "").split(":")[0]
@@ -373,7 +382,7 @@ def _active_opts(payload: dict) -> dict:
 
 
 @app.post("/api/scan")
-async def api_scan(payload: dict = Body(...)):
+async def api_scan(request: Request, payload: dict = Body(...)):
     running = sum(1 for s in db.recent_scans(MAX_SCANS * 3)
                   if s["status"] in ("queued", "running") or s.get("active_status") in ("queued", "running"))
     if running >= MAX_SCANS:
@@ -409,10 +418,10 @@ async def api_scan(payload: dict = Body(...)):
             opts["target_ips"] = ips
             opts["target_total"] = total
     scan_id = secrets.token_hex(8)
-    db.create_scan(scan_id, label, opts)
+    db.create_scan(scan_id, label, opts, started_by=request.state.started_by)
     db.prune(KEEP)
     engine.start_passive(db, scan_id, label, opts)
-    return {"id": scan_id, "domain": label, "opts": opts}
+    return {"id": scan_id, "domain": label, "opts": opts, "started_by": request.state.started_by}
 
 
 @app.post("/api/scan/{scan_id}/active")

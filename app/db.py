@@ -96,17 +96,17 @@ class DB:
             "seo_status": "TEXT DEFAULT 'none'", "seo_stage": "TEXT",
             "seo_done": "INTEGER DEFAULT 0", "seo_total": "INTEGER DEFAULT 0", "seo": "TEXT",
             "lk_status": "TEXT DEFAULT 'none'", "lk_done": "INTEGER DEFAULT 0", "lk_total": "INTEGER DEFAULT 0",
-            "lookalike": "TEXT", "ext": "TEXT",
+            "lookalike": "TEXT", "ext": "TEXT", "started_by": "TEXT",
         }
         for col, decl in add.items():
             if col not in have:
                 self._cx.execute(f"ALTER TABLE scans ADD COLUMN {col} {decl}")
 
     # ---- scans ----
-    def create_scan(self, scan_id: str, domain: str, opts: dict) -> None:
+    def create_scan(self, scan_id: str, domain: str, opts: dict, started_by: str | None = None) -> None:
         self._cx.execute(
-            "INSERT INTO scans(id,domain,opts,status,stage,created) VALUES(?,?,?,?,?,?)",
-            (scan_id, domain, json.dumps(opts), "queued", "queued", int(time.time())),
+            "INSERT INTO scans(id,domain,opts,status,stage,created,started_by) VALUES(?,?,?,?,?,?,?)",
+            (scan_id, domain, json.dumps(opts), "queued", "queued", int(time.time()), started_by),
         )
         self._cx.commit()
 
@@ -216,7 +216,7 @@ class DB:
 
     def recent_scans(self, limit: int = 40) -> list[dict]:
         rows = self._cx.execute(
-            "SELECT id,domain,status,active_status,cve_status,n_hosts,n_live,n_ports,created,finished FROM scans "
+            "SELECT id,domain,status,active_status,cve_status,n_hosts,n_live,n_ports,created,finished,started_by FROM scans "
             "ORDER BY created DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
 

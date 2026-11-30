@@ -85,11 +85,12 @@ def make_router(db) -> APIRouter:
         anon = body.get("anon")
         anon = anon if isinstance(anon, bool) else None
         run_id = rrun.new_run_id()
+        started_by = getattr(request.state, "started_by", None)
 
         async def go():
             try:
                 await rrun.start(db, seeds, budget_usd=budget, minutes=minutes, max_depth=depth, anon=anon, model=model,
-                                 run_id=run_id, registry=agents)
+                                 run_id=run_id, registry=agents, started_by=started_by)
             except asyncio.CancelledError:
                 pass                              # a start() „canceled”-re állította
             except Exception:  # noqa: BLE001     – az ügynök a hibát a futás rekordjába írja

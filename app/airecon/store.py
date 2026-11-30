@@ -44,7 +44,7 @@ CREATE INDEX IF NOT EXISTS ai_events_run ON ai_events(run_id, id);
 _RUN_FIELDS = {"status", "spent_usd", "tokens", "critical", "finished", "summary", "error", "snapshot", "diff", "prev_run",
                "hidden"}
 _JSON_FIELDS = ("tokens", "snapshot", "diff")
-_ADDED_COLS = {"snapshot": "TEXT", "diff": "TEXT", "prev_run": "TEXT", "hidden": "INTEGER DEFAULT 0"}   # régi adatbázis pótlása
+_ADDED_COLS = {"snapshot": "TEXT", "diff": "TEXT", "prev_run": "TEXT", "hidden": "INTEGER DEFAULT 0", "started_by": "TEXT"}   # régi adatbázis pótlása
 
 
 class Store:
@@ -58,12 +58,12 @@ class Store:
         self.cx.commit()
 
     def create_run(self, run_id: str, scan_id: str, seeds: list[str], model: str, budget_usd: float,
-                   opts: dict, authorization: str) -> None:
+                   opts: dict, authorization: str, started_by: str | None = None) -> None:
         self.cx.execute(
-            "INSERT INTO ai_runs(id,scan_id,seeds,opts,status,model,budget_usd,authorization,started) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO ai_runs(id,scan_id,seeds,opts,status,model,budget_usd,authorization,started,started_by) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
             (run_id, scan_id, json.dumps(seeds), json.dumps(opts), "running", model, budget_usd,
-             authorization, int(time.time())))
+             authorization, int(time.time()), started_by))
         self.cx.commit()
 
     def update_run(self, run_id: str, **fields) -> None:

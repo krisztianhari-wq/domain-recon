@@ -507,6 +507,7 @@ function renderProgress(s) {
   const bits = [t("st_" + s.status) || s.status];
   if (hosts.length) bits.push(`${hosts.length} host · ${live} ${t("m_live").toLowerCase()}`);
   if (s.created) bits.push(new Date(s.created * 1000).toLocaleString(L()));
+  if (s.started_by) bits.push(t("started_by") + ": " + s.started_by);
   $("#ctxmeta").textContent = bits.join(" · ");
 
   const running = ["queued", "running"].includes(s.status);
@@ -830,7 +831,7 @@ async function loadHistory() {
     const act = s.active_status && s.active_status !== "none" ? " + " + t("phase_active") + " " + t("st_" + s.active_status) : "";
     return `<a href="#${s.id}" data-id="${s.id}">
       <span><b>${esc(s.domain)}</b> <span class="hd">· ${t("st_" + s.status)}${act} · ${s.n_live}/${s.n_hosts} ${t("m_live").toLowerCase()} · ${s.n_ports} ${t("m_ports").toLowerCase()}</span></span>
-      <span class="hd">${when}</span>
+      <span class="hd">${when}${s.started_by ? " · " + t("started_by") + ": " + esc(s.started_by) : ""}</span>
       <button class="btn danger" type="button" data-del="${s.id}">✕</button></a>`;
   }).join("");
   box.querySelectorAll("a[data-id]").forEach(a => a.addEventListener("click", ev => { if (ev.target.dataset.del) return; ev.preventDefault(); openScan(a.dataset.id); }));
