@@ -61,5 +61,25 @@ class FieldUpdateTest(unittest.TestCase):
         self.assertEqual((h["ports"], h["svc"], h["alive"]), ([{"port": 443}], [{"id": "x"}], True))
 
 
+class TykTest(unittest.TestCase):
+    HELLO = '{"status":"pass","version":"5.12.0","description":"Tyk GW","details":{"redis":{"status":"pass"}}}'
+    ADMIN = '{"status":"error","message":"Attempted administrative access with invalid or missing key!"}'
+
+    def run_probe(self, routes):
+        return asyncio.run(ps._tyk(_Client(routes), "https://gw.example.com"))
+
+    def test_hello_and_control_api(self):
+        f = self.run_probe({"/hello": (200, self.HELLO), "/tyk/apis": (403, self.ADMIN)})
+        self.assertEqual((f["id"], f["severity"], f["version"]), ("svc-tyk", "medium", "5.12.0"))
+        self.assertIn("control API", f["evidence_en"])
+
+    def test_hello_only(self):
+        f = self.run_probe({"/hello": (200, self.HELLO), "/tyk/apis": (404, "Not Found")})
+        self.assertEqual(f["severity"], "low")
+
+    def test_other_hello_is_not_tyk(self):
+        self.assertIsNone(self.run_probe({"/hello": (200, '{"status":"ok"}'), "/tyk/apis": (403, "Forbidden")}))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -301,9 +301,42 @@ async def _portainer(client, origin, host=None):
               f"Portainer {ver or '?'} elérhető", f"Portainer {ver or '?'} reachable")
 
 
+_TYK_ADMIN = "Attempted administrative access"
+
+
+async def _tyk(client, origin, host=None):
+    """Tyk API Gateway: a nyilvános /hello egészség-végpont adja a verziót (és a Redis/RPC állapotát); ha a
+    Gateway control API (/tyk/…) is a nyilvános listeneren van, kulcs nélkül 403-at ad a jellegzetes üzenettel.
+    Csak GET, kulcsot nem próbálunk."""
+    r = await _get(client, f"{origin}/hello", host)
+    hello = bool(r and r[0] == 200 and '"Tyk GW"' in r[1])
+    ver = _ver(r'"version"\s*:\s*"([^"]+)"', r[1]) if hello else ""
+    c = await _get(client, f"{origin}/tyk/apis", host)
+    control = bool(c and c[0] == 403 and _TYK_ADMIN in c[1])
+    if not (hello or control):
+        return None
+    parts_hu, parts_en = [], []
+    if hello:
+        parts_hu.append(f"/hello: Tyk GW {ver or '?'} + komponens-állapot")
+        parts_en.append(f"/hello: Tyk GW {ver or '?'} + component health")
+    if control:
+        parts_hu.append("a control API (/tyk/apis) a nyilvános listeneren, csak a titok védi; javasolt: "
+                        "control_api_hostname / control_api_port")
+        parts_en.append("control API (/tyk/apis) on the public listener, protected only by the secret; recommended: "
+                        "control_api_hostname / control_api_port")
+    if control:
+        return _f("svc-tyk", "medium", "Tyk Gateway", ver,
+                  "Tyk Gateway – nyilvánosan elérhető control API", "Tyk Gateway – control API publicly reachable",
+                  "; ".join(parts_hu), "; ".join(parts_en))
+    return _f("svc-tyk", "low", "Tyk Gateway", ver,
+              "Tyk Gateway – verzió nyilvánosan látszik", "Tyk Gateway – version publicly disclosed",
+              parts_hu[0], parts_en[0])
+
+
 # Reverse proxy mögötti (80/443 vagy a felderített web-port) telepítésekhez: minden detektor.
 DETECTOR_PAR = 4          # egy hoston egyszerre futó detektorok
-_WEB_DETECTORS = [_openwebui, _flowise, _langflow, _n8n, _grafana, _cacti, _zabbix, _ollama, _netdata, _prometheus, _portainer]
+_WEB_DETECTORS = [_openwebui, _flowise, _langflow, _n8n, _grafana, _cacti, _zabbix, _ollama, _netdata, _prometheus, _portainer,
+                  _tyk]
 # Közvetlen IP:port – a jellemző default portok (proxy nélkül kitett szolgáltatások).
 _PORT_DETECTORS = {11434: _ollama, 19999: _netdata, 9090: _prometheus, 9000: _portainer, 9443: _portainer,
                    3000: _grafana, 7860: _langflow, 5678: _n8n, 8080: _openwebui}
