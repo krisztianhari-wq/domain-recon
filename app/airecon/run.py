@@ -10,7 +10,7 @@ import time
 
 from app.airecon import diff as rdiff
 from app.airecon import tools as rtools
-from app.airecon.agent import DEFAULT_MODEL, SUMMARY_PROMPT, Agent, scanner_highlights, scanner_note
+from app.airecon.agent import DEFAULT_MODEL, SUMMARY_PROMPT, Agent, run_critical, scanner_highlights, scanner_note
 from app.engine import scannable
 from app.airecon.anon import Anonymizer
 from app.airecon.scope import DEFAULT_MAX_DEPTH, Scope, normalize_target
@@ -220,7 +220,6 @@ async def late_report(db, run_id: str, client=None, log=None) -> str:
     extra += scanner_note(scanner_highlights(db, run_id))
     body = json.dumps(data, ensure_ascii=False, default=str)[:350000]
     text = await agent._summary([], content=SUMMARY_PROMPT + "\n\n" + agent.anon.out(extra + "\n\nDATA:\n" + body))
-    crit = sum(1 for h in db.hosts(run_id) for f in rtools._findings(h) if f.get("severity") == "critical") + \
-        sum(1 for e in store.events(run_id) if e["kind"] == "finding" and e["payload"].get("severity") == "critical")
+    crit = run_critical(db.hosts(run_id), store.events(run_id))
     store.update_run(run_id, summary=text, critical=crit)
     return text

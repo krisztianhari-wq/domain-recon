@@ -9,6 +9,8 @@ import html
 import io
 import time
 
+from app import ipgroup
+
 E = html.escape
 
 _SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -43,23 +45,82 @@ def _has_ai(scan: dict) -> bool:
     return bool(ai.get("summary") or ai.get("conclusions"))
 
 
-def _ai_conclusions(ai: dict) -> list[dict]:
-    return sorted(ai.get("conclusions") or [], key=lambda f: _SEV_ORDER.get(f.get("severity"), 5))
+def _ai_conclusions(ai: dict, hosts: list[dict] | None = None) -> list[dict]:
+    """Az ügynök következtetései IP-szinten összevonva (egy IP sok nevén ugyanaz a lelet egy sor)."""
+    return ipgroup.rollup(ai.get("conclusions") or [], hosts or [])
 
 
-def _ai_html(ai: dict | None, lang: str) -> str:
+def _who(f: dict, lang: str) -> str:
+    """Összevont sor „kié”: egy névnél a név, többnél „1 IP · 150 név (a, b, c +147)”."""
+    if len(f.get("names") or []) <= 1 and len(f.get("ips") or []) <= 1:
+        return str(f.get("host") or "")
+    return f"{ipgroup.label(f, lang)} ({ipgroup.sample(f)})"
+
+
+_GRP = {"hu": ("Leletek IP szerint összevonva", "Ugyanaz a lelet egy sorban, akárhány hostnév mutat ugyanarra az IP-re.",
+               ("Súlyosság", "Lelet", "Érintett", "IP", "Nevek")),
+        "en": ("Findings grouped by IP", "One row per finding, however many hostnames point to the same IP.",
+               ("Severity", "Finding", "Affected", "IP", "Names"))}
+
+
+def _grouped(hosts: list[dict], lang: str, cvefilter: str | None = None) -> list[dict]:
+    """A szkenner-leletek (kitettség, CVE, kitett eszköz; info nélkül) leletenként összevonva.
+    `cvefilter` nem None → csak a szűrőnek megfelelő CVE-k (a CVE-fókuszú riporthoz)."""
+    items = []
+    for h in hosts:
+        for kind in (("cve",) if cvefilter is not None else ("vuln", "cve", "svc")):
+            for v in h.get(kind) or []:
+                if v.get("severity") == "info" or (cvefilter is not None and not _cve_match(v, cvefilter)):
+                    continue
+                items.append({"host": h["host"], "kind": kind, "id": v.get("id"), "severity": v.get("severity"),
+                              "cve": v.get("cve"), "title": _fl(v, lang, "title"), **({"kev": True} if v.get("kev") else {})})
+    return ipgroup.rollup(items, hosts)
+
+
+def _grouped_html(rows: list[dict], lang: str) -> str:
+    if not rows:
+        return ""
+    title, note, cols = _GRP.get(lang, _GRP["hu"])
+    h = [f'<h2>{E(title)} ({len(rows)})</h2><p class="meta">{E(note)}</p><table class="t grp"><tr>'
+         + "".join(f"<th>{E(c)}</th>" for c in cols) + "</tr>"]
+    for r in rows:
+        ips = ", ".join(r["ips"][:3]) + (f" +{len(r['ips']) - 3}" if len(r["ips"]) > 3 else "")
+        h.append(f'<tr><td><span class="sev {E(r.get("severity") or "info")}">{E(r.get("severity") or "")}</span></td>'
+                 f'<td>{E(r.get("title") or r.get("id") or "")}{E(_cvetxt(r))}</td>'
+                 f'<td>{E(ipgroup.label(r, lang) if len(r["names"]) > 1 else r["host"])}</td>'
+                 f'<td><code>{E(ips or "—")}</code></td><td>{E(ipgroup.sample(r))}</td></tr>')
+    h.append("</table>")
+    return "".join(h)
+
+
+def _grouped_md(rows: list[dict]) -> list[str]:
+    if not rows:
+        return []
+    title, note, cols = _GRP["hu"]
+    L = [f"## {title} ({len(rows)})", "", f"*{note}*", "", "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
+    for r in rows:
+        ips = ", ".join(r["ips"][:3]) + (f" +{len(r['ips']) - 3}" if len(r["ips"]) > 3 else "")
+        cell = lambda x: str(x).replace("|", "\\|")  # noqa: E731
+        L.append(f"| {r.get('severity')} | {cell((r.get('title') or r.get('id') or '') + _cvetxt(r))}"
+                 f" | {ipgroup.label(r) if len(r['names']) > 1 else r['host']}"
+                 f" | `{ips or '—'}` | {cell(ipgroup.sample(r))} |")
+    L.append("")
+    return L
+
+
+def _ai_html(ai: dict | None, lang: str, hosts: list[dict] | None = None) -> str:
     if not ai or not (ai.get("summary") or ai.get("conclusions")):
         return ""
     en = lang == "en"
     h = [f'<section class="ai-sec"><h2>{"AI Recon assessment" if en else "AI Recon elemzés"}</h2>'
          f'<p class="meta">{E(ai.get("model") or "")} · USD {float(ai.get("spent_usd") or 0):.2f} · '
          f'{"report language: English" if en else "a riport angol nyelvű"}</p>']
-    concl = _ai_conclusions(ai)
+    concl = _ai_conclusions(ai, hosts)
     if concl:
         h.append(f'<h3>{"Conclusions" if en else "Következtetések"} ({len(concl)})</h3><ul class="ai-concl">')
         for f in concl:
             h.append(f'<li><span class="sev {E(f.get("severity") or "info")}">{E(f.get("severity") or "info")}</span> '
-                     f'<b>{E(f.get("host") or "")}</b> — {E(f.get("title") or "")}'
+                     f'<b>{E(_who(f, lang))}</b> — {E(f.get("title") or "")}'
                      + (f'<br><small>{E(f.get("evidence") or "")}</small>' if f.get("evidence") else "") + "</li>")
         h.append("</ul>")
     ul = False
@@ -75,14 +136,14 @@ def _ai_html(ai: dict | None, lang: str) -> str:
     return "".join(h)
 
 
-def _ai_md(ai: dict | None) -> list[str]:
+def _ai_md(ai: dict | None, hosts: list[dict] | None = None) -> list[str]:
     if not ai or not (ai.get("summary") or ai.get("conclusions")):
         return []
     L = ["## AI Recon elemzés", "", f"*{ai.get('model') or ''} · USD {float(ai.get('spent_usd') or 0):.2f}*", ""]
-    concl = _ai_conclusions(ai)
+    concl = _ai_conclusions(ai, hosts)
     if concl:
         L += ["### Következtetések", ""]
-        L += [f"- **[{f.get('severity')}]** `{f.get('host')}` — {f.get('title')}" for f in concl]
+        L += [f"- **[{f.get('severity')}]** `{_who(f, 'hu')}` — {f.get('title')}" for f in concl]
         L.append("")
     if ai.get("summary"):
         L += [ln.replace("# ", "### ", 1) if ln.startswith("# ") or ln.startswith("## ") else ln
@@ -458,7 +519,8 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
     L.append("")
     L.append(f"**Összegzés:** {len(hosts)} host · {n_live} élő · {n_tk} takeover · {n_exp} kitett · {n_ports} nyitott port")
     L.append("")
-    L += _ai_md(scan.get("ai"))
+    L += _ai_md(scan.get("ai"), hosts)
+    L += _grouped_md(_grouped(hosts, "hu"))
     # posture
     L.append("## DNS / e-mail posture (apex)")
     def ok(v): return "✓ van" if v else "✗ hiányzik"
@@ -923,7 +985,8 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
 <h1>{t["title"]} {E(domain)}</h1>
 <p class="sub">{_fmt_dt(scan.get('created'))} · {ver} · {t["passive"]}: {E(str(scan.get('status','?')))} · {t["active"]}: {E(str(scan.get('active_status','none')))} · {t["cve"]}: {E(str(scan.get('cve_status','none')))}</p></header>
 <div class="stats">{stats}</div>
-{_ai_html(scan.get("ai"), lang) if focus != "cve" else ""}
+{_ai_html(scan.get("ai"), lang, hosts) if focus != "cve" else ""}
+{_grouped_html(_grouped(hosts, lang, cvefilter if focus == "cve" else None), lang) if focus != "ai" else ""}
 {posture}
 {seo_html}
 {body}
@@ -995,10 +1058,10 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
         en = lang == "en"
         story.append(Paragraph("AI Recon assessment" if en else "AI Recon elemzés", S["h2"]))
         story.append(P(f'{ai.get("model") or ""} · USD {float(ai.get("spent_usd") or 0):.2f}', "sm"))
-        for f in _ai_conclusions(ai):
+        for f in _ai_conclusions(ai, hosts):
             c = SEVC.get(f.get("severity"), MUTED)
             story.append(Paragraph(f'<font color="{c.hexval().replace("0x", "#")}"><b>[{E(str(f.get("severity")))}]</b></font> '
-                                   f'<b>{E(str(f.get("host") or ""))}</b> — {E(str(f.get("title") or ""))}', S["find"]))
+                                   f'<b>{E(_who(f, lang))}</b> — {E(str(f.get("title") or ""))}', S["find"]))
         for kind, text in _ai_blocks(ai.get("summary") or ""):
             body = _ai_inline(text).replace("<code>", '<font face="Courier">').replace("</code>", "</font>")
             if kind == "h":
@@ -1008,6 +1071,25 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
             else:
                 story.append(Paragraph(body, S["n"]))
         story.append(Spacer(1, 8))
+
+    grp = _grouped(hosts, lang, cvefilter if focus == "cve" else None) if focus != "ai" else []
+    if grp:
+        gt, gn, gc = _GRP.get(lang, _GRP["hu"])
+        story += [Paragraph(f"{E(gt)} ({len(grp)})", S["h2"]), P(gn, "sm")]
+        rows = [[Paragraph(f'<font size=7.5 color="#6a7b89"><b>{E(c.upper())}</b></font>', S["n"]) for c in gc]]
+        for r in grp:
+            c = SEVC.get(r.get("severity"), MUTED).hexval().replace("0x", "#")
+            ips = ", ".join(r["ips"][:2]) + (f" +{len(r['ips']) - 2}" if len(r["ips"]) > 2 else "")
+            rows.append([Paragraph(f'<font size=8 color="{c}"><b>{E(str(r.get("severity") or "").upper())}</b></font>', S["n"]),
+                         Paragraph(f'<font size=8.5>{E((r.get("title") or r.get("id") or "") + _cvetxt(r))}</font>', S["n"]),
+                         Paragraph(f'<font size=8.5>{E(ipgroup.label(r, lang) if len(r["names"]) > 1 else r["host"])}</font>', S["n"]),
+                         Paragraph(f'<font size=8 face="Courier">{E(ips or "—")}</font>', S["n"]),
+                         Paragraph(f'<font size=8>{E(ipgroup.sample(r))}</font>', S["n"])])
+        gtbl = Table(rows, colWidths=[22 * mm, 56 * mm, 28 * mm, 28 * mm, 48 * mm], repeatRows=1)
+        gtbl.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor("#e3e9ee")),
+                                  ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                  ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
+        story += [gtbl, Spacer(1, 8)]
 
     p = scan.get("posture") or {}
     if p and focus == "full":

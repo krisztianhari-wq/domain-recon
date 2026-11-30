@@ -22,6 +22,7 @@ from reportlab.pdfgen import canvas as _canvas
 from reportlab.platypus import (Flowable, KeepTogether, Paragraph, SimpleDocTemplate,
                                 Spacer, Table, TableStyle)
 
+from app import ipgroup
 from app.airecon import tools as rtools
 
 E = html.escape
@@ -289,13 +290,26 @@ def _hex(col) -> str:
     return col.hexval().replace("0x", "#")
 
 
-def _card(f: dict, S) -> KeepTogether:
+def _names(f: dict, S, lang: str) -> Paragraph:
+    """Összevont sor host-cellája: egy névnél a név, többnél „1 IP · 150 név” + IP és néhány minta-név."""
+    if len(f.get("names") or []) <= 1 and len(f.get("ips") or []) <= 1:
+        return Paragraph(E(_t(f.get("host") or "")), S["mono"])
+    ips = ", ".join(f["ips"][:2]) + (f" +{len(f['ips']) - 2}" if len(f["ips"]) > 2 else "")
+    return Paragraph(f'<font name="IBMPlexMono-500">{E(ipgroup.label(f, lang))}</font><br/>'
+                     f'<font size="6.8" color="#6b7f9e">{E(_t(ips))}<br/>{E(_t(ipgroup.sample(f, 2)))}</font>', S["mono"])
+
+
+def _card(f: dict, S, lang: str = "hu") -> KeepTogether:
     sev = f.get("severity") or "info"
     col = SEV.get(sev, SEV["info"])
+    multi = len(f.get("names") or []) > 1 or len(f.get("ips") or []) > 1
+    who = (f'{ipgroup.label(f, lang)} · {", ".join(f["ips"][:3])}' if multi else f.get("host") or "")
     head = Paragraph(f'<font name="ChakraPetch-700" color="{_hex(SEV_TXT.get(sev, col))}">{E(sev.upper())}</font>'
-                     f'&nbsp;&nbsp;&nbsp;<font name="IBMPlexMono-500" size="8.4" color="#0b1726">{E(_t(f.get("host") or ""))}</font>',
+                     f'&nbsp;&nbsp;&nbsp;<font name="IBMPlexMono-500" size="8.4" color="#0b1726">{E(_t(who))}</font>',
                      _st("ch", "ChakraPetch-700", 8.6, 11))
     body = [head, Spacer(1, 1.2 * mm), Paragraph(_inline(f.get("title") or ""), S["ft"])]
+    if multi:
+        body += [Spacer(1, 0.6 * mm), Paragraph(E(_t(ipgroup.sample(f, 6))), S["ev"])]
     if f.get("evidence"):
         body += [Spacer(1, 1 * mm), Paragraph(_inline(f["evidence"]), S["ev"])]
     t = Table([["", body]], colWidths=[1.6 * mm, W - 1.6 * mm])
@@ -460,14 +474,10 @@ def build(scan: dict, hosts: list[dict], lang: str = "hu") -> bytes:
 
     alive = [h for h in hosts if h.get("alive")]
     scanned = [h for h in alive if h.get("scanned")]
-    concl = sorted(ai.get("conclusions") or [], key=lambda f: SEV_ORDER.get(f.get("severity"), 5))
+    # IP-szintű összevonás: egy IP sok hostnevén ugyanaz a lelet egy kártya / egy sor
+    concl = ipgroup.rollup(ai.get("conclusions") or [], hosts)
     sevn = {s: sum(1 for f in concl if f.get("severity") == s) for s in SEV}
-    scanner = []
-    for h in hosts:
-        for f in rtools._findings(h):
-            if f.get("severity") in ("critical", "high"):
-                scanner.append({"host": h["host"], **f})
-    scanner.sort(key=lambda f: (f["severity"] != "critical", not f.get("kev"), f["host"]))
+    scanner = ipgroup.rollup(ipgroup.scanner_items(hosts, rtools._findings, ("critical", "high")), hosts)
 
     # radar-pontok a címlapra: a leletek súlyossága szerint, determinisztikus elrendezés
     blips = []
@@ -504,7 +514,7 @@ def build(scan: dict, hosts: list[dict], lang: str = "hu") -> bytes:
     n = 0
     n += 1
     story.append(_Section(n, L["s_find"]))
-    story += [_card(f, S) for f in concl] or [Paragraph(E(L["none"]), S["sm"])]
+    story += [_card(f, S, lang) for f in concl] or [Paragraph(E(L["none"]), S["sm"])]
 
     if scanner:
         n += 1
@@ -513,7 +523,7 @@ def build(scan: dict, hosts: list[dict], lang: str = "hu") -> bytes:
         for f in scanner:
             intel = " · ".join(x for x in ("KEV" if f.get("kev") else "",
                                            f"{float(f['epss']):.2f}" if f.get("epss") is not None else "") if x)
-            rows.append([_chip(f["severity"], S), Paragraph(E(_t(f["host"])), S["mono"]),
+            rows.append([_chip(f["severity"], S), _names(f, S, lang),
                          Paragraph(_inline(f.get("title") or f.get("id") or ""), S["td"]),
                          Paragraph(E(_t(f.get("cve") or "—")), S["mono"]),
                          Paragraph(f'<font color="{_hex(BAD)}">{E(intel)}</font>' if f.get("kev") else E(intel or "—"),

@@ -20,6 +20,7 @@ from app.airecon import diff as rdiff
 from app.airecon import tools as rtools
 from app.airecon.anon import Anonymizer
 from app.airecon.store import Store
+from app import ipgroup
 
 DEFAULT_MODEL = "claude-opus-5-5"
 BETAS = ["server-side-fallback-2026-07-01", "context-management-2025-06-27"]
@@ -155,6 +156,12 @@ def scanner_highlights(db, scan_id: str, limit: int = 40) -> list[dict]:
     return out[:limit]
 
 
+def run_critical(hosts: list[dict], events: list[dict]) -> int:
+    """A futás „kritikus” száma: egyedi (IP, lelet) párok – egy captive portal 150 neve egy lelet, nem 150."""
+    agent = [e["payload"] for e in events if e["kind"] == "finding"]
+    return ipgroup.critical_count(hosts, agent, rtools._findings)
+
+
 def scanner_note(items: list[dict]) -> str:
     if not items:
         return ""
@@ -224,7 +231,6 @@ class Agent:
         self.goals: dict[int, dict] = {}
         self.finished = False
         self.stop_requested = False      # a felület „Stop” gombja: a következő körnél zár, összefoglalóval
-        self.critical = 0
         self.refusals = 0
         self.finish_pushbacks = 0
 
@@ -263,8 +269,6 @@ class Agent:
             return {"ok": True}
         if name == "record_finding":
             self._ev("finding", {k: args.get(k) for k in ("goal_id", "host", "severity", "title", "evidence")}, parent)
-            if args.get("severity") == "critical":
-                self.root.critical += 1
             self.log(f"finding [{args.get('severity')}] {args.get('host')}: {args.get('title')}")
             return {"ok": True}
         if name == "delegate" and not self.parent:
@@ -510,8 +514,7 @@ class Agent:
             self.store.update_run(self.run_id, status="error", error=f"{e.__class__.__name__}: {e}"[:300],
                                   finished=int(time.time()))
             raise
-        crit = self.critical + sum(1 for h in self.ctx.db.hosts(self.ctx.scan_id)
-                                   for f in rtools._findings(h) if f.get("severity") == "critical")
+        crit = run_critical(self.ctx.db.hosts(self.ctx.scan_id), self.store.events(self.run_id))
         self.store.update_run(self.run_id, status=status, summary=summary, critical=crit, finished=int(time.time()))
         return {"status": status, "reason": reason, "spent_usd": round(self.budget.spent, 4), "critical": crit,
                 "summary": summary}
