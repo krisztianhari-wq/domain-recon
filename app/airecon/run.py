@@ -51,6 +51,43 @@ def default_anon(domains: list[str]) -> bool:
     return not (domains and all(any(d == o or d.endswith("." + o) for o in own) for d in domains))
 
 
+PREV_MAX_HOSTS = 400        # az előző futásból legfeljebb ennyi host kerül vissza a leltárba
+PREV_MAX_LEADS = 40
+
+
+async def _carry_over(db, store: Store, run_id: str, engine) -> str:
+    """Az előző (lezárt, pillanatképes) futás ugyanezekre a seedekre: az élő hostjai visszakerülnek a leltárba
+    (a passzív források futásonként mást adnak, így nem esnek ki), és a kickoff megkapja a korábbi leleteket és a
+    nem-webes portú hostokat újraellenőrzésre (2026-11-30, Krisz: a Sonnet ne kezdjen nulláról). -> kickoff-kiegészítés."""
+    prev = store.previous_run(run_id)
+    if not prev:
+        return ""
+    old = [h for h in db.hosts(prev["id"]) if h.get("alive")][:PREV_MAX_HOSTS]
+    by_depth: dict[int, list[str]] = {}
+    for h in old:
+        by_depth.setdefault(max(1, Scope.depth(h)), []).append(h["host"])
+    added = 0
+    for depth, names in sorted(by_depth.items()):
+        ips = [n for n in names if normalize_target(n) and normalize_target(n)[0] == "ip"]
+        hosts = [n for n in names if n not in ips]
+        res = await engine.add_hosts(hosts, ips, extra={"ai_depth": depth, "found_by": "previous_run"})
+        added += len(res.get("added") or [])
+    snap = prev.get("snapshot") or {}
+    leads = sorted(h for h, v in snap.items() if v.get("findings") or any(p not in (80, 443) for p in v.get("ports") or []))
+    concl = [f"[{e['payload'].get('severity')}] {e['payload'].get('host')}: {e['payload'].get('title')}"
+             for e in store.events(prev["id"]) if e["kind"] == "finding"]
+    when = time.strftime("%Y-%m-%d", time.gmtime(prev["started"]))
+    store.event(run_id, "note", {"text": f"Previous run {prev['id']} ({when}, {prev.get('model')}): {added} of its "
+                                         f"{len(old)} alive hosts re-added to the inventory; {len(leads)} hosts to re-check."})
+    return (f"\nA previous run of these seeds exists ({when}, {prev.get('model')}, {len(snap)} hosts). {added} of its "
+            f"alive hosts were re-added to the inventory now (found_by=previous_run), so they are not missed if "
+            f"today's passive sources return fewer names. "
+            f"Re-check these hosts first, they had findings or non-web ports last time: "
+            f"{', '.join(leads[:PREV_MAX_LEADS]) or 'none'}"
+            + (f" (+{len(leads) - PREV_MAX_LEADS} more)" if len(leads) > PREV_MAX_LEADS else "") + "."
+            + (f" Its conclusions were: {'; '.join(concl[:20])}. Confirm or revise them." if concl else ""))
+
+
 def _kickoff(seeds: list[str], added: list[str], max_depth: int) -> str:
     missing = [s for s in seeds if s not in added]
     note = (f" Not resolvable (no A/AAAA record), so not in the inventory: {', '.join(missing)} – their subdomains "
@@ -91,8 +128,9 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
         registry[run_id] = agent               # a webes Stop ezen át kér leállást
     try:
         seeded = await ctx.engine().add_hosts(domains, ips, extra={"ai_depth": 0, "found_by": "seed"})
+        carry = await _carry_over(db, store, run_id, ctx.engine())
         db.set_status(run_id, "done")
-        result = await agent.run(_kickoff([v for _, v in norm], seeded["added"], max_depth))
+        result = await agent.run(_kickoff([v for _, v in norm], seeded["added"], max_depth) + carry)
     except (asyncio.CancelledError, KeyboardInterrupt):
         store.update_run(run_id, status="canceled", finished=int(time.time()))
         raise

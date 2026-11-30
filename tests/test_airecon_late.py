@@ -60,3 +60,69 @@ class LateReportTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FinishAndAnonTest(unittest.TestCase):
+    def test_finish_pushback(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        db = dbm.DB(os.path.join(d.name, "t.db"))
+        self.addCleanup(db.close)
+        from app.airecon import agent as ag
+        from app.airecon import scope as sc
+        from app.airecon import tools as tl
+        db.create_scan("r", "example.com", {})
+        st = Store(db)
+        st.create_run("r", "r", ["example.com"], ag.DEFAULT_MODEL, 10, {}, "x")
+        for i in range(5):
+            db.upsert_host("r", f"h{i}.example.com", {"alive": True, "scanned": False, "ips": [f"8.8.4.{i}"]})
+        a = ag.Agent(tl.ToolContext(db, "r", sc.Scope(["example.com"])), st, "r", None)
+        a._goal("x", None)
+        with mock.patch.object(tl, "_cdn", lambda h: None):
+            r1 = asyncio.run(a._exec("finish", {"reason": "done"}))
+            r2 = asyncio.run(a._exec("finish", {"reason": "done"}))
+            r3 = asyncio.run(a._exec("finish", {"reason": "done"}))
+        self.assertIn("finish rejected", r1["error"])
+        self.assertEqual(len(r1["unscanned"]), 5)
+        self.assertIn("error", r2)
+        self.assertEqual(r3, {"ok": True})               # legfeljebb kétszer küldi vissza
+        self.assertTrue(a.finished)
+
+    def test_unmapped_placeholders_are_marked(self):
+        from app.airecon.anon import Anonymizer
+        an = Anonymizer(["example.com"])
+        fake = an.out("host at 9.9.9.9")
+        self.assertEqual(an.back(fake), "host at 9.9.9.9")
+        self.assertEqual(an.back("on 198.18.0.77 and x.org5.anon, real 1.1.1.1"),
+                         "on [unmapped IP] and [unmapped domain], real 1.1.1.1")
+
+
+class CarryOverTest(unittest.TestCase):
+    def test_previous_run_hosts_and_leads(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        db = dbm.DB(os.path.join(d.name, "t.db"))
+        self.addCleanup(db.close)
+        st = Store(db)
+        db.create_scan("ai-00000000a1", "example.com", {})
+        st.create_run("ai-00000000a1", "ai-00000000a1", ["example.com"], "claude-opus-5-5", 10, {}, "x")
+        db.upsert_host("ai-00000000a1", "ssh.example.com", {"alive": True, "ai_depth": 2})
+        db.upsert_host("ai-00000000a1", "dead.example.com", {"alive": False})
+        st.update_run("ai-00000000a1", status="done", snapshot={"ssh.example.com": {"alive": True, "ports": [22], "findings": []},
+                                                              "www.example.com": {"alive": True, "ports": [443], "findings": []}})
+        st.event("ai-00000000a1", "finding", {"severity": "high", "host": "ssh.example.com", "title": "Old SSH"})
+        db.create_scan("ai-00000000a2", "example.com", {})
+        st.create_run("ai-00000000a2", "ai-00000000a2", ["example.com"], "claude-sonnet-5-5", 10, {}, "x")
+        calls = []
+
+        class Eng:
+            async def add_hosts(self, hosts, ips=(), extra=None):
+                calls.append((hosts, list(ips), extra))
+                return {"added": hosts}
+
+        txt = asyncio.run(rn._carry_over(db, st, "ai-00000000a2", Eng()))
+        self.assertEqual(calls, [(["ssh.example.com"], [], {"ai_depth": 2, "found_by": "previous_run"})])
+        self.assertIn("ssh.example.com", txt)                # nem-webes port → újraellenőrzendő
+        self.assertNotIn("www.example.com", txt)
+        self.assertIn("Old SSH", txt)
+        self.assertEqual(asyncio.run(rn._carry_over(db, st, "ai-00000000a1", Eng())), "")   # nincs előző

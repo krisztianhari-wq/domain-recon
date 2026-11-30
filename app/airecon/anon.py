@@ -18,6 +18,16 @@ _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 _FAKE_NET = ipaddress.ip_network("198.18.0.0/15")
 
 
+_ORG_DOM = re.compile(r"\b[\w.-]*org\d+\.anon\b", re.I)
+
+
+def _unmapped(ip: str) -> str:
+    try:
+        return "[unmapped IP]" if ipaddress.ip_address(ip) in _FAKE_NET else ip
+    except ValueError:
+        return ip
+
+
 def base_domain(host: str) -> str:
     parts = host.lower().strip(".").split(".")
     return ".".join(parts[-2:])
@@ -75,7 +85,9 @@ class Anonymizer:
             text = re.sub(re.escape(ph), real, text, flags=re.I)
         for real, ph in self._brand:
             text = text.replace(ph, real)
-        return _IPV4.sub(lambda m: self._ip_rev.get(m.group(0), m.group(0)), text)
+        # a modell néha nem létező helyőrzőt ír (2026-11-30: 198.18.0.11 egy riportban) → jelölve, nem ál-IP-ként
+        text = _IPV4.sub(lambda m: self._ip_rev.get(m.group(0), _unmapped(m.group(0))), text)
+        return _ORG_DOM.sub("[unmapped domain]", text)
 
     def back_obj(self, obj):
         """Eszköz-bemenet (dict/list/str) visszafejtése rekurzívan."""

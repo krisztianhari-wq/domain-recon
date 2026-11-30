@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from types import SimpleNamespace as NS
+from unittest import mock
 
 from app import db as dbm
 from app.airecon import agent as ag
@@ -38,6 +39,9 @@ class SubAgentTest(unittest.TestCase):
         self.store = Store(self.db)
         self.store.create_run("r", "r", ["example.com"], ag.DEFAULT_MODEL, 10, {}, "x")
         self.ctx = tl.ToolContext(self.db, "r", sc.Scope(["example.com"]))
+        p = mock.patch.object(ag, "FINISH_PUSHBACKS", 0)    # itt nem a korai zárás tiltását mérjük
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         self.db.close()

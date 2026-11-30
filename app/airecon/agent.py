@@ -49,7 +49,14 @@ SUBAGENT_MODEL = os.getenv("RECON_AI_SUBAGENT_MODEL", "claude-sonnet-5-5")
 SUBAGENT_MIN_ALIVE = int(os.getenv("RECON_AI_SUBAGENT_MIN_ALIVE", "40"))   # ennyi élő host alatt nincs alagens
 SUBAGENT_MAX_PAR = 3          # egyszerre futó alagensek
 SUBAGENT_MAX_SHARE = 0.6      # a teljes keret legfeljebb ekkora része mehet alagensekre
-SUBAGENT_SHARE = (0.05, 0.3)  # egy alagens a hátralévő keret ekkora részét kaphatja
+SUBAGENT_SHARE = (0.05, 0.3)
+# Korai zárás tiltása (2026-11-30: egy Sonnet-futás a keret 7%-ánál, 38/101 szkennelt hosttal zárt): a tervező
+# `finish`-ét a harness legfeljebb FINISH_PUSHBACKS-szor visszaküldi, ha még legalább FINISH_MIN_UNSCANNED élő,
+# nem CDN/felhő host nincs portszkennelve, és a keretből is, az időből is bőven van.
+FINISH_PUSHBACKS = 2
+FINISH_MIN_UNSCANNED = 3
+FINISH_MAX_BUDGET_FRAC = 0.6
+FINISH_MIN_TIME_FRAC = 0.3  # egy alagens a hátralévő keret ekkora részét kaphatja
 
 
 def _strict(name: str, desc: str, props: dict) -> dict:
@@ -217,6 +224,7 @@ class Agent:
         self.stop_requested = False      # a felület „Stop” gombja: a következő körnél zár, összefoglalóval
         self.critical = 0
         self.refusals = 0
+        self.finish_pushbacks = 0
 
     # ----------------------------- események -----------------------------
     def _ev(self, kind: str, payload: dict, parent: int | None = None) -> int:
@@ -260,6 +268,9 @@ class Agent:
         if name == "delegate" and not self.parent:
             return await self._delegate(args, parent)
         if name == "finish":
+            push = self._finish_pushback()
+            if push:
+                return push
             self.finished = True
             self.finish_reason = args.get("reason") or ""
             self._ev("stop", {"by": "agent", "reason": args.get("reason")})
@@ -285,6 +296,28 @@ class Agent:
                                "input": {k: v for k, v in args.items() if k not in ("intent", "goal_id")},
                                "result": brief}, parent)
         return res
+
+    def unscanned(self) -> list[str]:
+        """Élő, nem CDN/felhő, még nem portszkennelt hostok."""
+        return sorted(h["host"] for h in self.ctx.db.hosts(self.ctx.scan_id)
+                      if h.get("alive") and not h.get("scanned") and not rtools._cdn(h))
+
+    def _finish_pushback(self) -> dict | None:
+        if self.parent or self.stopping or self.finish_pushbacks >= FINISH_PUSHBACKS:
+            return None
+        left = self.unscanned()
+        b = self.budget
+        if (len(left) < FINISH_MIN_UNSCANNED or b.frac() >= FINISH_MAX_BUDGET_FRAC
+                or b.minutes_left() < FINISH_MIN_TIME_FRAC * b.minutes):
+            return None
+        self.finish_pushbacks += 1
+        self._ev("stop", {"by": "harness", "reason": f"finish rejected: {len(left)} alive non-CDN hosts not scanned yet, "
+                                                     f"{int(b.frac() * 100)}% of the budget used"})
+        return {"error": f"finish rejected: {len(left)} alive, non-CDN hosts are not port-scanned yet and only "
+                         f"{int(b.frac() * 100)}% of the budget and {int(100 - b.minutes_left() / b.minutes * 100)}% of "
+                         "the time is used. Scan them (port_scan in batches, exposed_tools on the web ones; delegate if "
+                         "there are many), then call finish again. If some are deliberately out of interest, say why "
+                         "in close_goal.", "unscanned": left[:60]}
 
     async def _delegate(self, args: dict, parent_ev: int | None) -> dict:
         """Alagens indítása egy önálló feladatra; a hívás az alagens jelentésével tér vissza."""
