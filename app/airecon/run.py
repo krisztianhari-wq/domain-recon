@@ -8,6 +8,7 @@ import os
 import secrets
 import time
 
+from app import brandefense
 from app.airecon import diff as rdiff
 from app.airecon import tools as rtools
 from app.airecon.agent import DEFAULT_MODEL, SUMMARY_PROMPT, Agent, run_critical, scanner_highlights, scanner_note
@@ -53,6 +54,7 @@ def default_anon(domains: list[str]) -> bool:
 
 PREV_MAX_HOSTS = 400        # az előző futásból legfeljebb ennyi host kerül vissza a leltárba
 PREV_MAX_LEADS = 40
+BD_MAX_LIST = 60           # a kickoffban legfeljebb ennyi Brandefense-host neve
 PREV_RUNS = 3              # ennyi előző futás hostjainak uniója (egy hiányos futás hiánya így nem öröklődik)
 CLASSIC_MAX_AGE_DAYS = 60  # ennél nem régebbi klasszikus vizsgálat élő hostjai is visszakerülnek
 
@@ -124,6 +126,30 @@ async def _carry_over(db, store: Store, run_id: str, engine) -> str:
             + (f" Earlier conclusions: {'; '.join(concl[:20])}. Confirm or revise them." if concl else ""))
 
 
+async def _brandefense(store: Store, run_id: str, engine, domains: list[str]) -> str:
+    """Ha be van állítva a Brandefense-csatoló: az eszközlistájából a seedek alatti / saját névszerveres hostnevek
+    a leltárba (found_by=brandefense). Csak hostnév megy tovább; az incidenseket itt le sem kérjük (személyes adat).
+    -> kickoff-kiegészítés."""
+    if not domains or not brandefense.enabled():
+        return ""
+    res = await brandefense.asset_hosts(domains)
+    if "error" in res:
+        store.event(run_id, "note", {"text": f"Brandefense asset list unavailable: {res['error']}"})
+        return ""
+    names = [h["host"] for h in res["hosts"]]
+    add = await engine.add_hosts(names, [], extra={"ai_depth": 1, "found_by": "brandefense"}) if names else {"added": []}
+    added = add.get("added") or []
+    store.event(run_id, "note", {"text": f"Brandefense asset list: {len(names)} in-scope names, {len(added)} added "
+                                         f"to the inventory ({res['foreign_domains']} foreign domains skipped)."})
+    if not names:
+        return ""
+    return (f"\nThe organisation's external monitoring service (Brandefense) lists {len(names)} in-scope host "
+            f"names; {len(added)} new ones were added to the inventory now (found_by=brandefense): "
+            f"{', '.join(added[:BD_MAX_LIST]) or 'none new'}"
+            + (f" (+{len(added) - BD_MAX_LIST} more)" if len(added) > BD_MAX_LIST else "")
+            + ". Include them in scanning; names that did not resolve were not added.")
+
+
 def _kickoff(seeds: list[str], added: list[str], max_depth: int) -> str:
     missing = [s for s in seeds if s not in added]
     note = (f" Not resolvable (no A/AAAA record), so not in the inventory: {', '.join(missing)} – their subdomains "
@@ -165,6 +191,7 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
     try:
         seeded = await ctx.engine().add_hosts(domains, ips, extra={"ai_depth": 0, "found_by": "seed"})
         carry = await _carry_over(db, store, run_id, ctx.engine())
+        carry += await _brandefense(store, run_id, ctx.engine(), domains)
         db.set_status(run_id, "done")
         result = await agent.run(_kickoff([v for _, v in norm], seeded["added"], max_depth) + carry)
     except (asyncio.CancelledError, KeyboardInterrupt):

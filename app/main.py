@@ -21,7 +21,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, engine, orgip, report, seocheck
+from . import __version__, brandefense, engine, orgip, report, seocheck
 from .db import DB
 from .ports import resolve_profile
 
@@ -169,7 +169,7 @@ async def healthz():
 
 @app.get("/api/version")
 async def api_version():
-    return {"version": __version__, "build": BUILD}
+    return {"version": __version__, "build": BUILD, "brandefense": brandefense.enabled()}
 
 
 @app.get("/robots.txt")
@@ -540,6 +540,8 @@ async def api_scan_ext(scan_id: str, kind: str, payload: dict = Body(default={})
         raise HTTPException(404, "Nincs ilyen vizsgálat.")
     if (s.get("ext") or {}).get(kind, {}).get("status") == "running":
         raise HTTPException(409, "Már fut.")
+    if kind == "brandefense" and not brandefense.enabled():
+        raise HTTPException(400, "A Brandefense-csatoló nincs beállítva.")
     kws = [str(k)[:40] for k in (payload.get("keywords") or [])][:4] if isinstance(payload, dict) else []
     engine.start_ext(db, scan_id, kind, kws)
     return {"ok": True}

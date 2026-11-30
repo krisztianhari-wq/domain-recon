@@ -27,7 +27,7 @@ import time
 import httpx
 
 from . import enrich
-from . import extdisc
+from . import brandefense, extdisc
 from . import fingerprint as fp
 from . import netchecks as nc
 from . import cveintel
@@ -713,7 +713,7 @@ class Engine:
             if fs:
                 self.db.update_host_fields(self.id, host, {field: fs})
 
-    EXT_KINDS = ("cloud", "code", "related")
+    EXT_KINDS = ("cloud", "code", "related", "brandefense")
 
     async def run_ext(self, kind: str, keywords: list[str] | None = None, domain: str | None = None) -> dict | None:
         """Bővített felderítés: cloud (felhő-tárhelyek) / code (GitHub-kódkeresés) / related (kapcsolódó domainek).
@@ -729,6 +729,18 @@ class Engine:
                 res = await extdisc.code_search(base, brand)
             elif kind == "related":
                 res = await extdisc.related_domains(base, self.db.hosts(self.id))
+            elif kind == "brandefense":
+                # csak az eszközlista hostjai kerülnek a leltárba; az incidensekből csak darabszám marad
+                res = await brandefense.collect(base)
+                if "error" not in res:
+                    add = await self.add_hosts([h["host"] for h in res["hosts"]], extra={"found_by": "brandefense"})
+                    added = set(add["added"])
+                    why = {x["target"]: x["reason"] for x in add["skipped"]}
+                    for h in res["hosts"]:
+                        r = why.get(h["host"], "")
+                        h["state"] = ("added" if h["host"] in added else "no-dns" if r == "does not resolve"
+                                      else "limit" if r.startswith("host limit") else "known")
+                    res["added"] = len(added)
             else:
                 raise ValueError(f"unknown kind {kind}")
             st = "error" if "error" in res else "done"

@@ -4,3 +4,4 @@ import os
 os.environ.setdefault("RECON_INTERNETDB", "0")
 os.environ.setdefault("RECON_GITHUB_USE_GH", "0")   # a tesztek ne olvassák a gh CLI tokenjét
 os.environ.setdefault("RECON_AI_CVE_SWEEP", "0")    # az AI Recon záró CVE-söprése valódi kéréseket küldene
+os.environ["RECON_BRANDEFENSE_TOKEN_FILE"] = ""       # a tesztek ne kérdezzék le a Brandefense-t (álkliens van)

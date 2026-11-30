@@ -322,6 +322,8 @@ function renderCve(s) {
   }
 }
 
+let BD_ON = false;   // a szerveren be van-e állítva a Brandefense-csatoló (/api/version)
+
 async function startExt(kind) {   // bővített felderítés: related / code / cloud
   if (!current) return;
   const kws = kind === "cloud" ? ($("#ext-kw").value || "").split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
@@ -336,7 +338,8 @@ function renderExt(s) {
   const passiveDone = ["done", "error", "canceled"].includes(s.status);
   $("#extcard").classList.toggle("hide", !passiveDone || s.status === "error" || (s.opts || {}).target_kind === "ip");
   const ext = s.ext || {};
-  ["related", "code", "cloud"].forEach(k => {
+  $("#ext-brandefense").classList.toggle("hide", !BD_ON);
+  ["related", "code", "cloud", "brandefense"].forEach(k => {
     const run = (ext[k] || {}).status === "running";
     const b = $("#ext-" + k);
     b.disabled = run;
@@ -368,7 +371,20 @@ function renderExt(s) {
           ? `<span class="bdg bad">${esc(t("ext_listable"))}${f.objects_listed != null ? " · " + f.objects_listed : ""}</span>` : esc(f.state)}</td></tr>`).join("") + "</table></div>" : "")
       + `<p class="sub">${esc(cl.note)}</p>`;
   }
-  ["related", "code", "cloud"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
+  const bd = (ext.brandefense || {}).result;
+  if (bd) {
+    const inc = bd.incidents || {};
+    const cnt = o => Object.entries(o || {}).map(([k, v]) => `<span class="tag">${esc(k)} · ${v.toLocaleString()}</span>`).join(" ");
+    html += `<h3 class="exth">Brandefense · ${bd.hosts.length} ${esc(t("bd_hosts"))} · +${bd.added || 0}</h3>`
+      + `<div class="extlist">${bd.hosts.map(h => `<span class="tag${h.state === "no-dns" ? " muted" : ""}" title="${esc(h.type + " · " + h.status + " · " + h.scope + " · " + t("bd_st_" + h.state))}">${esc(h.host)}</span>`).join(" ")}</div>`
+      + `<p class="sub">${esc(t("bd_note", bd.assets_total, bd.foreign_domains))}</p>`
+      + (inc.error ? `<p class="note warn">${esc(t("bd_inc"))}: ${esc(inc.error)}</p>`
+        : `<h3 class="exth">${esc(t("bd_inc"))} · ${(inc.total || 0).toLocaleString()}${inc.partial ? " (" + esc(t("bd_partial")) + ")" : ""}</h3>`
+          + `<p class="sub">${esc(t("bd_by_module"))}: ${cnt(inc.by_module)}</p><p class="sub">${esc(t("bd_by_severity"))}: ${cnt(inc.by_severity)}</p>`
+          + `<p class="sub">${esc(t("bd_by_type"))}: ${cnt(inc.by_type)}</p><p class="sub">${esc(t("bd_by_status"))}: ${cnt(inc.by_status)}</p>`
+          + `<p class="sub">${esc(t("bd_inc_note"))}</p>`);
+  }
+  ["related", "code", "cloud", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
   $("#extres").innerHTML = html;
 }
 
@@ -669,7 +685,7 @@ function renderHostRow(h) {
   return `<details class="hrow ${cls}"${open}>
     <summary>
       <span class="dot"></span>
-      <span class="hname"><b>${esc(h.host)}</b><small>${liveLabel}${h.cname ? " · CNAME " + esc(h.cname) : ""}${h.source_brute ? " · brute" : ""}${h.from_sub ? ` · <span class="subtag">${t("sub_tag")}</span>` : ""}</small></span>
+      <span class="hname"><b>${esc(h.host)}</b><small>${liveLabel}${h.cname ? " · CNAME " + esc(h.cname) : ""}${h.source_brute ? " · brute" : ""}${h.from_sub ? ` · <span class="subtag">${t("sub_tag")}</span>` : ""}${h.found_by === "brandefense" ? ` · <span class="subtag" title="Brandefense">BD</span>` : ""}</small></span>
       <span class="hips">${ipShort(h)}</span>
       <span class="hports">${portHtml}</span>
       <span class="hcount">${ports.length || ""}</span>
@@ -818,7 +834,7 @@ $("#activego").addEventListener("click", startActive);
 $("#cvego").addEventListener("click", startCve);
 $("#svcgo").addEventListener("click", startSvc);
 $("#lkgo").addEventListener("click", startLookalike);
-["related", "code", "cloud"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
+["related", "code", "cloud", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
 $("#seogo").addEventListener("click", startSeo);
 $("#seoadd").addEventListener("click", addSeoUrl);
 $("#seourl").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addSeoUrl(); } });
@@ -834,7 +850,7 @@ applyStatic();
 function setHeaderH() { const h = document.querySelector("header.top"); if (h) document.documentElement.style.setProperty("--hh", h.offsetHeight + "px"); }
 setHeaderH();
 addEventListener("resize", setHeaderH);
-(async () => { try { const v = await (await fetch("/api/version", {cache: "no-store"})).json(); $("#ver").textContent = "v" + v.version + (v.build ? " · " + v.build : ""); } catch (e) { /* no-op */ } })();
+(async () => { try { const v = await (await fetch("/api/version", {cache: "no-store"})).json(); $("#ver").textContent = "v" + v.version + (v.build ? " · " + v.build : ""); BD_ON = !!v.brandefense; } catch (e) { /* no-op */ } })();
 loadHistory();
 const h = location.hash.replace("#", "");
 if (/^([0-9a-f]{16}|ai-[0-9a-f]{10})$/.test(h)) openScan(h);

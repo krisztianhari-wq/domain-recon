@@ -295,6 +295,22 @@ def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
     if r:
         out.append(("Related domains" if en else "Kapcsolódó domainek") + f" ({len(r['candidates'])}): "
                    + (", ".join(x["domain"] for x in r["candidates"][:40]) or "—"))
+    b = (ext.get("brandefense") or {}).get("result")
+    if b:
+        live = [h["host"] for h in b["hosts"] if h.get("state") != "no-dns"]
+        nores = len(b["hosts"]) - len(live)
+        out.append(("Brandefense assets" if en else "Brandefense-eszközök") + f" ({len(live)}, +{b.get('added', 0)} "
+                   + ("added to the inventory" if en else "a leltárhoz adva")
+                   + (f"; {nores} " + ("do not resolve" if en else "nem old fel") if nores else "") + "): "
+                   + (", ".join(live[:60]) or "—"))
+        inc = b.get("incidents") or {}
+        if inc.get("total"):
+            cnt = lambda d: ", ".join(f"{k} {v}" for k, v in (d or {}).items()) or "—"  # noqa: E731
+            out.append(("Brandefense incidents (counts only)" if en else "Brandefense-incidensek (csak darabszám)")
+                       + f": {inc['total']}" + (" (partial)" if en and inc.get("partial") else " (részleges)" if inc.get("partial") else "")
+                       + f"; {'by module' if en else 'modul'}: {cnt(inc.get('by_module'))}"
+                       + f"; {'by severity' if en else 'súlyosság'}: {cnt(inc.get('by_severity'))}"
+                       + f"; {'by type' if en else 'típus'}: {cnt(inc.get('by_type'))}")
     return out
 
 
