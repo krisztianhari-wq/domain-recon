@@ -208,6 +208,13 @@ class DB:
             "ORDER BY created DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
 
+    def latest_classic_scan(self, domain: str, max_age_s: float) -> dict | None:
+        """A domain legfrissebb lezárt klasszikus (nem AI Recon) vizsgálata, ha nem régebbi `max_age_s`-nél."""
+        r = self._cx.execute(
+            "SELECT id, created FROM scans WHERE domain=? AND substr(id,1,3)<>'ai-' AND status='done' AND created>=? "
+            "ORDER BY created DESC LIMIT 1", (domain, time.time() - max_age_s)).fetchone()
+        return dict(r) if r else None
+
     def delete_scan(self, scan_id: str) -> None:
         self._cx.execute("DELETE FROM results WHERE scan_id=?", (scan_id,))
         self._cx.execute("DELETE FROM scans WHERE id=?", (scan_id,))

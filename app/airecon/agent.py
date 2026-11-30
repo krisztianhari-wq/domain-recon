@@ -29,6 +29,8 @@ WRAP_AT = 0.80            # innen az állapotjelentés zárásra szólít
 MAX_REFUSALS = 3
 RESULT_CAP = 20000        # egy eszköz-eredmény max. karakterszáma az ügynök felé
 TOOL_TIMEOUT = 15 * 60    # egy eszközhívás felső időkorlátja (s); a hátralévő időkeret ennél kisebb lehet
+CVE_SWEEP_TIMEOUT = 5 * 60  # a záró CVE-söprés felső időkorlátja (s)
+CVE_SWEEP = os.getenv("RECON_AI_CVE_SWEEP", "1") != "0"   # a tesztek kikapcsolják (nincs hálózat)
 # a megszakított fázis állapotmezője a scan-rekordban
 _PHASE_STATUS = {"port_scan": "active_status", "cve_check": "cve_status", "exposed_tools": "svc_status"}
 
@@ -497,6 +499,7 @@ class Agent:
         messages: list = [{"role": "user", "content": self.anon.out(kickoff) + "\n\n" + self._status()}]
         try:
             status, reason = await self._loop(messages)
+            await self._cve_sweep()
             snap = rdiff.snapshot(self.ctx.db, self.ctx.scan_id)
             prev = self.store.previous_run(self.run_id)
             changes = rdiff.diff(prev["snapshot"], snap) if prev else None
@@ -512,6 +515,25 @@ class Agent:
         self.store.update_run(self.run_id, status=status, summary=summary, critical=crit, finished=int(time.time()))
         return {"status": status, "reason": reason, "spent_usd": round(self.budget.spent, 4), "critical": crit,
                 "summary": summary}
+
+    async def _cve_sweep(self) -> None:
+        """Záró, determinisztikus CVE-ellenőrzés (fejléc + ujjlenyomat, GET-only) minden élő hoston, amelyen még nem
+        futott: a CDN/felhő hostokat a portscan kihagyja, és az ügynök gyakran a CVE-ellenőrzést sem kéri rájuk
+        (2026-11-30, 11 domain: 337 portscan nélküli élő hostból 277-en semmi nem futott). A leletek így az
+        összefoglaló szkenner-részébe is bekerülnek."""
+        if not CVE_SWEEP:
+            return
+        hosts = [h["host"] for h in self.ctx.db.hosts(self.ctx.scan_id) if h.get("alive") and "cve" not in h]
+        if not hosts:
+            return
+        try:
+            await asyncio.wait_for(self.ctx.engine().run_cve(hosts=hosts), timeout=CVE_SWEEP_TIMEOUT)
+            text = f"Harness: version-based CVE check on {len(hosts)} alive hosts that had none (CDN/cloud or not scanned)."
+        except asyncio.TimeoutError:
+            text = f"Harness: CVE check on {len(hosts)} unchecked hosts stopped after {CVE_SWEEP_TIMEOUT // 60} min (partial)."
+        except Exception as e:  # noqa: BLE001
+            text = f"Harness: CVE check on unchecked hosts failed: {e.__class__.__name__}"
+        self._ev("note", {"text": text})
 
     async def _summary(self, messages: list, changes: dict | None = None, prev: dict | None = None,
                        content: str | None = None) -> str:

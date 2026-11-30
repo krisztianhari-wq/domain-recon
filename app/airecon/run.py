@@ -54,6 +54,7 @@ def default_anon(domains: list[str]) -> bool:
 PREV_MAX_HOSTS = 400        # az előző futásból legfeljebb ennyi host kerül vissza a leltárba
 PREV_MAX_LEADS = 40
 PREV_RUNS = 3              # ennyi előző futás hostjainak uniója (egy hiányos futás hiánya így nem öröklődik)
+CLASSIC_MAX_AGE_DAYS = 60  # ennél nem régebbi klasszikus vizsgálat élő hostjai is visszakerülnek
 
 
 async def _carry_over(db, store: Store, run_id: str, engine) -> str:
@@ -61,28 +62,42 @@ async def _carry_over(db, store: Store, run_id: str, engine) -> str:
     (a passzív források futásonként mást adnak, így nem esnek ki), és a kickoff megkapja a korábbi leleteket és a
     nem-webes portú hostokat újraellenőrzésre (2026-11-30, Krisz: a Sonnet ne kezdjen nulláról). -> kickoff-kiegészítés."""
     prevs = store.previous_runs(run_id, PREV_RUNS)
-    if not prevs:
+    # A klasszikus (nem AI) vizsgálatok hostjai is: a passzív források napról napra mást adnak, és egy 2026-11-30-i
+    # csoportkörben két kritikus host azért maradt ki, mert csak a két nappal korábbi klasszikus vizsgálatban szerepelt.
+    run = store.get_run(run_id) or {}
+    classic = [c for c in (db.latest_classic_scan(seed, CLASSIC_MAX_AGE_DAYS * 86400)
+                           for seed in run.get("seeds") or []) if c]
+    if not prevs and not classic:
         return ""
-    prev = prevs[0]
-    seen: dict[str, dict] = {}
+    seen: dict[str, tuple[dict, str]] = {}
     for p in prevs:                                  # az újabb futás rekordja nyer
         for h in db.hosts(p["id"]):
             if h.get("alive") and h["host"] not in seen:
-                seen[h["host"]] = h
+                seen[h["host"]] = (h, "previous_run")
+    classic_hosts = []
+    for c in classic:
+        for h in db.hosts(c["id"]):
+            if h.get("alive"):
+                classic_hosts.append(h)
+                seen.setdefault(h["host"], (h, "classic_scan"))
     old = list(seen.values())[:PREV_MAX_HOSTS]
-    by_depth: dict[int, list[str]] = {}
-    for h in old:
-        by_depth.setdefault(max(1, Scope.depth(h)), []).append(h["host"])
+    groups: dict[tuple[int, str], list[str]] = {}
+    for h, src in old:
+        groups.setdefault((max(1, Scope.depth(h)), src), []).append(h["host"])
     added = 0
-    for depth, names in sorted(by_depth.items()):
+    for (depth, src), names in sorted(groups.items()):
         ips = [n for n in names if normalize_target(n) and normalize_target(n)[0] == "ip"]
         hosts = [n for n in names if n not in ips]
-        res = await engine.add_hosts(hosts, ips, extra={"ai_depth": depth, "found_by": "previous_run"})
+        res = await engine.add_hosts(hosts, ips, extra={"ai_depth": depth, "found_by": src})
         added += len(res.get("added") or [])
     snap: dict = {}
     for p in reversed(prevs):                        # a legújabb pillanatkép írja felül a régebbit
         snap.update(p.get("snapshot") or {})
-    leads = sorted(h for h, v in snap.items() if v.get("findings") or any(p not in (80, 443) for p in v.get("ports") or []))
+    leads = {h for h, v in snap.items() if v.get("findings") or any(p not in (80, 443) for p in v.get("ports") or [])}
+    for h in classic_hosts:                          # a klasszikus vizsgálat magas/kritikus leletes hostjai
+        if any(f.get("severity") in ("critical", "high") for f in rtools._findings(h)):
+            leads.add(h["host"])
+    leads = sorted(leads)
     concl, keys = [], set()
     for p in prevs:
         for e in store.events(p["id"]):
@@ -90,12 +105,17 @@ async def _carry_over(db, store: Store, run_id: str, engine) -> str:
             if e["kind"] == "finding" and k not in keys:
                 keys.add(k)
                 concl.append(f"[{e['payload'].get('severity')}] {k[0]}: {k[1]}")
-    when = time.strftime("%Y-%m-%d", time.gmtime(prev["started"]))
-    ids = ", ".join(p["id"] for p in prevs)
-    store.event(run_id, "note", {"text": f"Previous runs {ids} (latest {when}, {prev.get('model')}): {added} of their "
-                                         f"{len(old)} alive hosts re-added to the inventory; {len(leads)} hosts to re-check."})
-    return (f"\n{len(prevs)} previous run(s) of these seeds exist (latest {when}, {prev.get('model')}). {added} alive "
-            f"hosts from them were re-added to the inventory now (found_by=previous_run), so they are not missed if "
+    day = lambda t: time.strftime("%Y-%m-%d", time.gmtime(t))  # noqa: E731
+    src = []
+    if prevs:
+        src.append(f"{len(prevs)} previous AI run(s) (latest {day(prevs[0]['started'])}, {prevs[0].get('model')})")
+    if classic:
+        src.append(f"{len(classic)} classic scan(s) ({', '.join(day(c['created']) for c in classic)})")
+    ids = ", ".join([p["id"] for p in prevs] + [c["id"] for c in classic])
+    store.event(run_id, "note", {"text": f"Earlier scans {ids}: {added} of their {len(old)} alive hosts re-added to "
+                                         f"the inventory; {len(leads)} hosts to re-check."})
+    return (f"\nEarlier scans of these seeds exist: {' and '.join(src)}. {added} alive hosts from them were re-added "
+            f"to the inventory now (found_by=previous_run / classic_scan), so they are not missed if "
             f"today's passive sources return fewer names. They are an ADDITION, not a replacement: still run "
             f"discover_subdomains (and dns_probe if it finds little) on the seeds first, to find new hosts. "
             f"Re-check these hosts first, they had findings or non-web ports last time: "

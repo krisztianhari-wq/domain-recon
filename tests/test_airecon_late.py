@@ -153,3 +153,70 @@ class CarryOverTest(unittest.TestCase):
 
         asyncio.run(rn._carry_over(db, st, "ai-00000000b3", Eng()))
         self.assertEqual(sorted(got), ["a.example.com", "b.example.com"])
+
+
+class ClassicCarryOverTest(unittest.TestCase):
+    """A klasszikus (nem AI) vizsgálat élő hostjai is visszakerülnek (2026-11-30: két kritikus host csak ott volt)."""
+
+    def test_classic_scan_hosts_and_leads(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        db = dbm.DB(os.path.join(d.name, "t.db"))
+        self.addCleanup(db.close)
+        st = Store(db)
+        db.create_scan("c1assic0000001", "example.com", {})
+        db.set_status("c1assic0000001", "done")
+        db.upsert_host("c1assic0000001", "pf.example.com", {"alive": True, "cve": [
+            {"id": "php2shell", "severity": "critical", "title": "PHP RCE", "cve": "CVE-2026-109618"}]})
+        db.upsert_host("c1assic0000001", "www.example.com", {"alive": True})
+        db.upsert_host("c1assic0000001", "gone.example.com", {"alive": False})
+        db.create_scan("0ld0000000002", "example.com", {})                 # túl régi: kimarad
+        db.set_status("0ld0000000002", "done")
+        db.upsert_host("0ld0000000002", "ancient.example.com", {"alive": True})
+        db._cx.execute("UPDATE scans SET created=? WHERE id=?", (1000, "0ld0000000002"))
+        db._cx.commit()
+        db.create_scan("ai-00000000c1", "example.com", {})
+        st.create_run("ai-00000000c1", "ai-00000000c1", ["example.com"], "claude-opus-5-5", 10, {}, "x")
+        calls = []
+
+        class Eng:
+            async def add_hosts(self, hosts, ips=(), extra=None):
+                calls.append((sorted(hosts), extra))
+                return {"added": hosts}
+
+        txt = asyncio.run(rn._carry_over(db, st, "ai-00000000c1", Eng()))
+        self.assertEqual(calls, [(["pf.example.com", "www.example.com"], {"ai_depth": 1, "found_by": "classic_scan"})])
+        self.assertIn("classic scan", txt)
+        self.assertIn("pf.example.com", txt.split("Re-check")[1])           # kritikus leletes → újraellenőrzendő
+        self.assertNotIn("www.example.com", txt.split("Re-check")[1])
+        self.assertNotIn("ancient", txt)
+
+
+class CveSweepTest(unittest.TestCase):
+    """Záró CVE-söprés: minden élő hoston lefut, ahol még nem volt CVE-ellenőrzés (CDN/felhő, nem szkennelt)."""
+
+    def test_sweeps_only_unchecked_alive_hosts(self):
+        from types import SimpleNamespace
+        from app.airecon.agent import Agent
+        got, evs = [], []
+
+        class Eng:
+            async def run_cve(self, hosts=None):
+                got.extend(hosts)
+
+        inv = [{"host": "cdn.example.com", "alive": True}, {"host": "done.example.com", "alive": True, "cve": []},
+               {"host": "dead.example.com", "alive": False}]
+        stub = SimpleNamespace(ctx=SimpleNamespace(db=SimpleNamespace(hosts=lambda sid: inv), scan_id="s",
+                                                   engine=lambda: Eng()),
+                               _ev=lambda kind, payload: evs.append((kind, payload["text"])))
+        from app.airecon import agent as ag
+        p = mock.patch.object(ag, "CVE_SWEEP", True)
+        p.start()
+        self.addCleanup(p.stop)
+        asyncio.run(Agent._cve_sweep(stub))
+        self.assertEqual(got, ["cdn.example.com"])
+        self.assertIn("1 alive hosts", evs[0][1])
+        got.clear(); evs.clear()
+        inv[0]["cve"] = []
+        asyncio.run(Agent._cve_sweep(stub))                 # nincs mit ellenőrizni → nincs hívás, nincs esemény
+        self.assertEqual((got, evs), ([], []))
