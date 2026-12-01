@@ -321,6 +321,64 @@ def _sharepoint(headers, out: list):
                       f"{line} build 16.0.0.{build} — fixed: build 20190 (16.0.20326.20190, KB5002927; CVSS 9.9)", "fingerprint"))
 
 
+# ---------------- Appliance-ek (jelenlét-alapú, verzió kívülről nem olvasható) ----------------
+# Ivanti Connect Secure / Citrix NetScaler / FortiMail: a build hitelesítés nélkül NEM látszik (nem építünk
+# asset-hash-szótárat → álpozitív-kockázat). Ezért csak az észlelés alapján „ellenőrizendő" lelet, az
+# evidence kimondja, hogy a verzió nem igazolható. Csak a root válasz fejléce/törzse, GET-only.
+_ICS_RE = re.compile(r"/dana-na/|/dana/|Ivanti Connect Secure|Pulse Secure", re.I)
+_FMAIL_TITLE = re.compile(r"<title>[^<]*\bFortiMail\b", re.I)
+
+
+def _appliances(body: str, headers, out: list, location: str = ""):
+    b = body or ""
+
+    def hv(k):
+        try:
+            return headers.get(k, "") or ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    # Ivanti Connect Secure – CVE-2026-104935 (auth bypass by spoofing → RCE, CVSS 8.6, CISA KEV).
+    # Érintett: 25.1.1.1 és korábbi (fix 25.1.1.2), 25.1.2.2 és korábbi (fix 25.1.3.0/25.1.3.1),
+    # 22.8R2.4 és korábbi (fix 22.8R2.5); a 22.7.x és régebbi NEM érintett (Ivanti advisory / Rapid7).
+    if _ICS_RE.search(location) or _ICS_RE.search(b[:60000]):
+        out.append(_f("ivanti-ics-104935", "CVE-2026-104935", "medium",
+                      "Ivanti Connect Secure észlelve — CVE-2026-104935 ellenőrizendő (KEV)",
+                      "Ivanti Connect Secure detected — verify CVE-2026-104935 (KEV)",
+                      "Ivanti Connect Secure bejelentkező felület; a verzió hitelesítés nélkül nem olvasható. "
+                      "Érintett: 25.1.1.1 és korábbi (fix 25.1.1.2), 25.1.2.2 és korábbi (fix 25.1.3.0/25.1.3.1), "
+                      "22.8R2.4 és korábbi (fix 22.8R2.5); a 22.7.x és régebbi nem érintett (aktívan kihasználva, CISA KEV)",
+                      "Ivanti Connect Secure login surface; the version is not readable without authentication. "
+                      "Affected: 25.1.1.1 and earlier (fix 25.1.1.2), 25.1.2.2 and earlier (fix 25.1.3.0/25.1.3.1), "
+                      "22.8R2.4 and earlier (fix 22.8R2.5); 22.7.x and older are not affected "
+                      "(actively exploited, CISA KEV)", "fingerprint"))
+    # Citrix NetScaler ADC / Gateway – CVE-2026-88771 (unauth RCE, CVSS 4.0 9.5, kihasználva; CTX697096).
+    # Alapkonfigurációban minden telepítést érint; fix: 14.1-73.37, 13.1-64.23, 14.1-FIPS 73.37, 13.1-FIPS/NDcPP 37.279.
+    sc = hv("set-cookie")
+    if "NSC_" in sc or "NS-CACHE" in hv("via").upper() or re.search(r"(NetScaler|Citrix) Gateway", b[:60000]):
+        out.append(_f("netscaler-88771", "CVE-2026-88771", "medium",
+                      "Citrix NetScaler ADC/Gateway észlelve — CVE-2026-88771 ellenőrizendő",
+                      "Citrix NetScaler ADC/Gateway detected — verify CVE-2026-88771",
+                      "NetScaler jelenlét (fejléc/süti/oldal); a build hitelesítés nélkül nem olvasható. "
+                      "Hitelesítés nélküli RCE, alapkonfigurációban érinti: 14.1 < 14.1-73.37, 13.1 < 13.1-64.23, "
+                      "13.1-FIPS/NDcPP < 13.1-37.279 (a Citrix szerint kihasználást észleltek; CTX697096)",
+                      "NetScaler presence (header/cookie/page); the build is not readable without authentication. "
+                      "Unauthenticated RCE affecting the default configuration: 14.1 < 14.1-73.37, 13.1 < 13.1-64.23, "
+                      "13.1-FIPS/NDcPP < 13.1-37.279 (exploitation observed per Citrix; CTX697096)", "fingerprint"))
+    # Fortinet FortiMail – CVE-2026-104286 (path traversal + NULL byte → hitelesítés nélküli fájlírás, CVSS 9.8, KEV;
+    # FG-IR-26-175). Érintett: 8.0.0–8.0.1 (fix 8.0.2), 7.6.0–7.6.6 (7.6.7), 7.4.0–7.4.8 (7.4.9), 7.2.0–7.2.9 (nincs javítás, 7.4+).
+    if _FMAIL_TITLE.search(b[:60000]):
+        out.append(_f("fortimail-104286", "CVE-2026-104286", "medium",
+                      "Fortinet FortiMail észlelve — CVE-2026-104286 ellenőrizendő (KEV)",
+                      "Fortinet FortiMail detected — verify CVE-2026-104286 (KEV)",
+                      "FortiMail webfelület; a verzió hitelesítés nélkül nem olvasható. Érintett: 8.0.0–8.0.1 (fix 8.0.2), "
+                      "7.6.0–7.6.6 (fix 7.6.7), 7.4.0–7.4.8 (fix 7.4.9), 7.2.0–7.2.9 (nincs javítás, frissíts 7.4+-ra); "
+                      "megkerülés: IBE kikapcsolása vagy a felület korlátozása (aktívan kihasználva, CISA KEV)",
+                      "FortiMail web interface; the version is not readable without authentication. Affected: 8.0.0–8.0.1 "
+                      "(fix 8.0.2), 7.6.0–7.6.6 (fix 7.6.7), 7.4.0–7.4.8 (fix 7.4.9), 7.2.0–7.2.9 (no fix, move to 7.4+); "
+                      "workaround: disable IBE or restrict the interface (actively exploited, CISA KEV)", "fingerprint"))
+
+
 async def _owncloud(client, base: str, out: list):
     """ownCloud core CVE-2023-49105 (WebDAV auth-bypass). Verzió a /status.php unauth JSON-ból.
     A Nextcloud külön termék (azonos /status.php szerkezet), ezért kizárjuk."""
@@ -380,12 +438,16 @@ async def fingerprint_cves(client, host: str, ports: list[int] | None = None) ->
     A root oldalt egyszer kérjük le (Confluence/WordPress onnan a HTML-ből, SharePoint a fejlécből),
     majd két célzott, hitelesítés nélküli verzió-végpontot próbálunk (ownCloud /status.php, Jira serverInfo)."""
     out: list[dict] = []
-    body, headers, root_base = "", {}, None
+    body, headers, root_base, location = "", {}, None, ""
     for scheme in ("https", "http"):
         base = f"{scheme}://{host}"
         try:
             r = await client.get(base + "/", timeout=8)
             body, headers, root_base = r.text[:120000], r.headers, base
+            try:
+                location = str(r.headers.get("location", "") or "") + " " + str(getattr(r, "url", "") or "")
+            except Exception:  # noqa: BLE001
+                location = ""
             break
         except Exception:  # noqa: BLE001
             continue
@@ -398,6 +460,10 @@ async def fingerprint_cves(client, host: str, ports: list[int] | None = None) ->
             pass
     try:
         _sharepoint(headers, out)            # root fejléc-alapú
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        _appliances(body, headers, out, location)   # appliance-ek, jelenlét-alapú
     except Exception:  # noqa: BLE001
         pass
     for probe in (_owncloud, _jira):         # célzott, kíméletes verzió-végpontok

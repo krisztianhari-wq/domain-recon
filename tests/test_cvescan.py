@@ -222,6 +222,36 @@ class GitLabTest(unittest.TestCase):
         for v in ("19.5.1", "19.3.6", "20.0.0"):
             self.assertEqual(self._gl(self._TITLE + f" GitLab Enterprise Edition {v}"), set())
 
+class ApplianceTest(unittest.TestCase):
+    def _a(self, body="", headers=None, loc=""):
+        out = []
+        c._appliances(body, _Hdr(headers or {}), out, loc)
+        return out
+
+    def test_ivanti_by_location_and_body(self):
+        o = self._a(loc="https://vpn.example.test/dana-na/auth/url_default/welcome.cgi")
+        self.assertEqual(_ids(o), {"ivanti-ics-104935"})
+        self.assertEqual(o[0]["cve"], "CVE-2026-104935")
+        self.assertIn("22.8R2.5", o[0]["evidence"])
+        self.assertIn("22.8R2.5", o[0]["evidence_en"])
+        self.assertEqual(_ids(self._a(body="<a href='/dana-na/css/x.css'>")), {"ivanti-ics-104935"})
+
+    def test_netscaler(self):
+        o = self._a(headers={"Set-Cookie": "NSC_AAAC=abc; path=/"})
+        self.assertEqual(_ids(o), {"netscaler-88771"})
+        self.assertIn("14.1-73.37", o[0]["evidence_en"])
+        self.assertEqual(o[0]["method"], "fingerprint")
+        self.assertEqual(_ids(self._a(headers={"Via": "NS-CACHE-10.0: 1"})), {"netscaler-88771"})
+
+    def test_fortimail_title_only(self):
+        o = self._a(body="<html><title>FortiMail</title>")
+        self.assertEqual(_ids(o), {"fortimail-104286"})
+        self.assertIn("7.4.9", o[0]["title_en"] + o[0]["evidence_en"])
+
+    def test_negative(self):
+        self.assertEqual(self._a(body="<html><title>Welcome</title> forti mail dana", headers={"Server": "nginx"}), [])
+        self.assertEqual(self._a(body="<p>We mention FortiMail in a blog</p>"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
