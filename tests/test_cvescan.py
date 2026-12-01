@@ -48,8 +48,19 @@ class WordPressTest(unittest.TestCase):
         self.assertNotIn("wp2shell", _ids(out))
 
     def test_patched_clean(self):
-        for v in ("6.9.5", "7.0.2", "6.8.6", "6.7.0", "7.1.0"):
+        # A wp2shell / 6.8-SQLi szempontjából tiszta verziók, amelyek a CVE-2026-119977 (4.7.0–7.1.3) alól is kiesnek.
+        for v in ("6.9.11", "7.0.8", "6.8.12", "7.1.4", "7.2.0"):
             self.assertEqual(self._wp(f'<meta name="generator" content="WordPress {v}">'), [])
+
+    def test_upgrade_rce_119977(self):
+        # 4.7.0–7.1.3 érintett, ágankénti javítással; a 119977 független a wp2shell-lánctól.
+        out = self._wp('<meta name="generator" content="WordPress 6.7.0">')
+        self.assertIn("wp-upgrade-rce-119977", _ids(out))
+        self.assertIn("wp-upgrade-rce-119977", _ids(self._wp('<meta name="generator" content="WordPress 7.1.3">')))
+        self.assertIn("wp-upgrade-rce-119977", _ids(self._wp('<meta name="generator" content="WordPress 5.2.0">')))  # régi ág
+        self.assertNotIn("wp-upgrade-rce-119977", _ids(self._wp('<meta name="generator" content="WordPress 6.7.11">')))  # ágjavítás
+        self.assertNotIn("wp-upgrade-rce-119977", _ids(self._wp('<meta name="generator" content="WordPress 7.1.4">')))
+        self.assertNotIn("wp-upgrade-rce-119977", _ids(self._wp('<meta name="generator" content="WordPress 4.6.0">')))  # tartomány alatt
 
     def test_asset_ver_fallback(self):
         out = self._wp('<link href="/wp-includes/js/x.js?ver=7.0.0">')
@@ -76,8 +87,17 @@ class SharePointTest(unittest.TestCase):
             self.assertIn("sharepoint-missing-auth", _ids(self._sp(build)))
 
     def test_patched_lines(self):
-        for build in (5561, 10417, 19725, 20000):     # a javított buildek és feljebb
+        # SE javított buildje 20190 (CVE-2026-70193), a 2016/2019 fix a saját vonalán.
+        for build in (5561, 10417, 20190, 20300):
             self.assertEqual(self._sp(build), [])
+
+    def test_path_traversal_70193_se_only(self):
+        # SE (build >= 14000) & 56164-re javított, de 70193-ra még nem: csak a 70193 fut.
+        ids = _ids(self._sp(20000))
+        self.assertIn("sharepoint-path-traversal-70193", ids)
+        self.assertNotIn("sharepoint-missing-auth", ids)       # 20000 >= 19725 → 56164 tiszta
+        # 2019 vonal (build < 14000): a 70193-at NEM jelezzük (nincs megerősített fix-build)
+        self.assertNotIn("sharepoint-path-traversal-70193", _ids(self._sp(13000)))
 
     def test_sp2013_info(self):
         out = []
@@ -131,10 +151,21 @@ class BannerTest(unittest.TestCase):
         self.assertIn("openssh-regresshion", self._ids("SSH-2.0-OpenSSH_8.5p1"))   # alsó határ
         self.assertIn("openssh-regresshion", self._ids("SSH-2.0-OpenSSH_9.7p1"))   # felső határ (bezárólag)
 
-    def test_openssh_patched_or_old(self):
-        self.assertEqual(self._ids("SSH-2.0-OpenSSH_9.8p1"), set())                 # javított
-        self.assertEqual(self._ids("SSH-2.0-OpenSSH_10.0p1"), set())               # újabb
-        self.assertEqual(self._ids("SSH-2.0-OpenSSH_8.4p1"), set())                # régebbi, tartomány alatt
+    def test_openssh_regresshion_out_of_range(self):
+        # a regreSSHion tartományon kívül (de a sshole még fírozhat – azt külön nézzük)
+        self.assertNotIn("openssh-regresshion", self._ids("SSH-2.0-OpenSSH_8.4p1"))
+        self.assertNotIn("openssh-regresshion", self._ids("SSH-2.0-OpenSSH_9.8p1"))
+        self.assertNotIn("openssh-regresshion", self._ids("SSH-2.0-OpenSSH_10.0p1"))
+
+    def test_openssh_sshole_verify(self):
+        # CVE-2026-123158: minden < 10.6p2 verzióra „ellenőrizendő" jelzés (javítva 10.6p2)
+        self.assertIn("openssh-sshole", self._ids("SSH-2.0-OpenSSH_10.6p1"))
+        self.assertIn("openssh-sshole", self._ids("SSH-2.0-OpenSSH_9.8p1"))
+        self.assertIn("openssh-sshole", self._ids("SSH-2.0-OpenSSH_8.4p1"))
+        # javított / újabb → nincs sshole
+        self.assertNotIn("openssh-sshole", self._ids("SSH-2.0-OpenSSH_10.6p2"))
+        self.assertNotIn("openssh-sshole", self._ids("SSH-2.0-OpenSSH_11.0p1"))
+        self.assertEqual(self._ids("SSH-2.0-OpenSSH_10.6p2"), set())                # teljesen tiszta
 
     def test_erlang_ssh_presence(self):
         self.assertIn("erlang-ssh-rce", self._ids("SSH-2.0-Erlang/5.2.9"))
@@ -147,6 +178,49 @@ class BannerTest(unittest.TestCase):
 
     def test_no_banner_or_http_port(self):
         self.assertEqual(_ids(c.banner_cves([{"port": 443}, {"port": 80, "banner": ""}])), set())
+
+
+class GitLabTest(unittest.TestCase):
+    """GitLab self-managed ujjlenyomat (presence + verzió-alapú CVE, ha kiolvasható)."""
+    _TITLE = "<title>Sign in · GitLab</title>"
+
+    def _gl(self, body):
+        out = []
+        c._gitlab(body, out)
+        return _ids(out)
+
+    def test_present_no_version_info(self):
+        self.assertEqual(self._gl(self._TITLE), {"gitlab"})
+
+    def test_not_gitlab_or_bare_mention(self):
+        self.assertEqual(self._gl("<h1>Welcome</h1>"), set())
+        self.assertEqual(self._gl("<p>We host code on GitLab somewhere.</p>"), set())  # nincs erős jel
+
+    def test_all_three_on_old_19_3(self):
+        ids = self._gl(self._TITLE + " GitLab Enterprise Edition 19.3.0")
+        self.assertEqual(ids, {"gitlab-rce-110264", "gitlab-ci-regex-97229", "gitlab-file-read-85706"})
+
+    def test_partial_patch_19_3_2(self):
+        # 19.3.2: 85706-ra javított, de 110264 (<19.3.6) és 97229 (<19.3.5) még nyitott
+        ids = self._gl(self._TITLE + " GitLab Community Edition 19.3.2")
+        self.assertIn("gitlab-rce-110264", ids)
+        self.assertIn("gitlab-ci-regex-97229", ids)
+        self.assertNotIn("gitlab-file-read-85706", ids)
+
+    def test_19_5_only_110264(self):
+        ids = self._gl(self._TITLE + " GitLab Enterprise Edition 19.5.0")
+        self.assertEqual(ids, {"gitlab-rce-110264"})
+
+    def test_legacy_no_patch_branch(self):
+        # 18.9: a 85706 (18.7–18.10) és a 110264 (≤18.10) „nincs javítás" ága, a 97229 nem érinti
+        ids = self._gl(self._TITLE + " GitLab Community Edition 18.9.1")
+        self.assertIn("gitlab-file-read-85706", ids)
+        self.assertIn("gitlab-rce-110264", ids)
+        self.assertNotIn("gitlab-ci-regex-97229", ids)
+
+    def test_fully_patched_clean(self):
+        for v in ("19.5.1", "19.3.6", "20.0.0"):
+            self.assertEqual(self._gl(self._TITLE + f" GitLab Enterprise Edition {v}"), set())
 
 
 if __name__ == "__main__":

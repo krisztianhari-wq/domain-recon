@@ -9,7 +9,9 @@ graph, and standalone desktop apps for macOS and Windows.
 > (1–65535) scan — is an active operation that is visible on the target. The active phase
 > must be started explicitly; the responsibility for running it is yours.
 
-## Two phases
+## Phases
+
+The scan is split into independent phases, each started from its own card; the passive phase is the default.
 
 **Passive** (runs by default, does not touch the target directly):
 - **Subdomain enumeration** from multiple public sources: Certificate Transparency
@@ -37,7 +39,7 @@ graph, and standalone desktop apps for macOS and Windows.
 - **Threat intel enrichment:** CVE hits are flagged with CISA KEV (known exploited) and FIRST EPSS (exploitation probability; EPSS data by FIRST.org); passive Shodan InternetDB data per IP (free for non-commercial use); Shodan-compatible favicon hashes.
 - **More DNS / e-mail checks:** MTA-STS, TLS-RPT, BIMI and DNSSEC; **lookalike / typosquat domains** (DNS-only, dnstwist-style permutations).
 - **Extended discovery:** related domains (other domains on the organization's own name servers, shared certificates), public code on GitHub mentioning the domain (hostnames, masked secret patterns; needs a GitHub token) and cloud storage named after the organization (S3 / GCS / Azure; existence and public listing only, nothing is downloaded).
-- **AI Recon** (`/ai`, experimental): an autonomous LLM agent (Anthropic API key required) that maps the attack surface on its own within a budget and time limit, using only the built-in GET-only checks; scope rules are enforced in code (expansion depth, no port scans of CDN / large cloud IPs), targets can be anonymized towards the LLM, and every step is logged. The result is a live exploration graph, an English report and a diff against the previous run.
+- **AI Recon** (`/ai`, experimental – see [docs/AI-RECON.md](docs/AI-RECON.md)): an autonomous LLM agent (Anthropic API key required) that maps the attack surface on its own within a budget and time limit, using only the built-in GET-only checks; scope rules are enforced in code (expansion depth, no port scans of CDN / large cloud IPs), targets can be anonymized towards the LLM, and every step is logged. The result is a live exploration graph, an English report and a diff against the previous run.
 - Optional **DNS brute-force** with a built-in prefix wordlist.
 
 **SEO / AI visibility** (separate button, narrow scope by design):
@@ -61,8 +63,30 @@ graph, and standalone desktop apps for macOS and Windows.
 - Not measurable from outside and stated in the report: indexed pages, rankings/CTR, backlinks,
   business profiles, real AI citations, actual bot traffic.
 
+**Standalone phases** (each started separately, on the live hosts, GET-only and not exploitation):
+- **CVE check:** product and version from headers, fingerprints (Confluence, Jira, WordPress, SharePoint,
+  ownCloud, …) and service banners (OpenSSH, Exim, Erlang/OTP SSH) are matched to known critical CVEs; each hit
+  states its method (version / fingerprint / banner), flagged with CISA KEV and EPSS.
+- **Exposed tools:** AI / low-code / monitoring tools and API gateways reachable from the internet (Ollama, Open WebUI,
+  Flowise, Langflow, n8n, Grafana, Cacti, Zabbix, Netdata, Prometheus, Portainer, Tyk – version, open sign-up / missing
+  auth, publicly reachable control APIs).
+- **Content discovery:** targeted, product-aware path checks (health, API docs, `.well-known`, admin consoles and
+  product-specific control APIs), no wordlist brute force; catch-all hosts are detected and skipped.
+- **App hygiene:** OIDC / OAuth metadata review, security headers and cookie flags (an open-redirect probe exists but is
+  off unless `RECON_OPEN_REDIRECT=1`).
+- **Subdomain discovery for imported lists** and **company → IP ranges** (RIPE / RIPEstat / ARIN / PeeringDB) with a
+  fixed / dynamic classification of each range.
+- **Imports:** XLS / XLSX / CSV lists of domains, IPs, CIDR ranges and `a-b` ranges can be loaded as an inventory.
+- Names that look like **ISP subscriber reverse-DNS entries** (`*.dsl.pool.<isp>`) are dropped from passive discovery
+  (`RECON_KEEP_SUBSCRIBER=1` keeps them).
+- Optional **Brandefense** connector (read-only; set `RECON_BRANDEFENSE_TOKEN_FILE`): known assets feed the inventory,
+  incidents are only counted.
+
+**AI Recon** has its own guide: [docs/AI-RECON.md](docs/AI-RECON.md).
+
 Results are filterable (host / IP / ASN / service, and live / exposed / takeover / dead), each finding
-has a **hover tooltip** explaining what it is, and everything is exportable to **CSV / JSON**. A
+has a **hover tooltip** explaining what it is, and everything is exportable to **CSV / JSON / Markdown / XLSX / PDF**
+(the report is bilingual and can be limited to CVEs or to the AI analysis). A
 **relationship graph** (domain ↔ host ↔ IP ↔ ASN) is one click away.
 
 ## Install (desktop app)
@@ -103,6 +127,8 @@ Build a standalone app yourself (macOS / Windows / Linux):
 python -m app.cli scan example.com                    # passive only
 python -m app.cli scan example.com --active           # passive + active (port scan, fingerprint)
 python -m app.cli scan example.com --active --ports full --intensity normal --brute --json
+python -m app.cli scan example.com --active --ports custom --custom 22,80,443,8000-8100 --intensity polite
+python -m app.cli airecon example.com --authorized --budget 5 --minutes 60   # AI Recon (needs an API key)
 ```
 
 ## Environment variables
@@ -117,17 +143,29 @@ python -m app.cli scan example.com --active --ports full --intensity normal --br
 | `RECON_KEEP` | number of scans retained (default 60) |
 | `RECON_PROXY_SECRET` | if set, only requests carrying the matching `X-Recon-Proxy` header are served |
 | `DNS_RESOLVERS` | resolvers for DNS checks (default `1.1.1.1,8.8.8.8`) |
+| `RECON_IMPORT_MAX` | maximum size of an imported list file |
+| `RECON_LIGHT_HOSTS` | hosts probed in parallel by the CVE / exposed-tools phases (default 6) |
+| `RECON_DISCO_MAX_PATHS` / `RECON_DISCO_PAR` / `RECON_DISCO_MAX_HOSTS` | content-discovery limits (90 / 6 / 80) |
+| `RECON_INTERNETDB` / `RECON_INTERNETDB_MAX` | passive Shodan InternetDB lookups per IP (free for non-commercial use) and their cap (200) |
+| `RECON_KEEP_SUBSCRIBER` / `RECON_SUBSCRIBER_PATTERNS` | keep subscriber reverse-DNS names / add regex patterns to drop |
+| `RECON_POOL_PATTERNS` | extra net-name patterns for the fixed / dynamic range classification (JSON list) |
+| `RECON_OPEN_REDIRECT` | `1` enables the open-redirect probe (authorised targets only) |
+| `RECON_BRANDEFENSE_TOKEN_FILE` | enables the optional Brandefense connector |
+| `ANTHROPIC_API_KEY` / `ANTHROPIC_API_KEY_FILE` | AI Recon key; AI-related variables are listed in [docs/AI-RECON.md](docs/AI-RECON.md) |
 
 ## HTTP API
 
 - `POST /api/scan` — start a passive scan `{domain}` → `{id}`
 - `POST /api/scan/{id}/active` — start the active phase `{ports, custom_ports, intensity, brute, allow_private}`
+- `POST /api/scan/{id}/cve` · `/svc` (exposed tools) · `/disco` (content discovery) · `/subdomains` · `/lookalike` · `/ext/{cloud|code|related|brandefense}` — standalone phases
+- `POST /api/import?name=…` — parse an XLS / XLSX / CSV list · `GET /api/orgip?q=…` — company / ASN / domain → IP ranges
 - `GET /api/scan/{id}/seo/candidates` — ranked SEO candidates + exclusions (no network requests)
 - `POST /api/scan/{id}/seo` — SEO / AI visibility audit `{full: [url…], quick: [url…]}` (max 10 full, 30 quick)
 - `GET /api/scan/{id}` — status + results (for polling)
 - `GET /api/scans` — recent scans · `GET /api/version`
 - `POST /api/scan/{id}/cancel` · `DELETE /api/scan/{id}`
-- `GET /api/export/{id}.csv` · `GET /api/export/{id}.json`
+- `GET /api/export/{id}.csv|json|md|xlsx|pdf` · `GET /report?id=` (printable report; `lang`, `focus=full|cve|ai`)
+- AI Recon: `/api/ai/*`, see [docs/AI-RECON.md](docs/AI-RECON.md)
 - `GET /graph` — relationship graph · `GET /healthz`
 
 ## Security

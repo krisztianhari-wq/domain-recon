@@ -160,6 +160,11 @@ def _confluence(body: str, out: list):
 # WordPress – a core verziója a generator metából vagy a wp-* assetek ?ver= paraméteréből (a core verziója).
 _WP_GEN = re.compile(r'name=["\']generator["\']\s+content=["\']WordPress\s+(\d+\.\d+(?:\.\d+)?)', re.I)
 _WP_ASSET = re.compile(r'/wp-(?:includes|admin|content)/[^"\']*?[?&]ver=(\d+\.\d+(?:\.\d+)?)', re.I)
+# CVE-2026-119977 (core, full-package-upgrade RCE; CISA KEV): érintett 4.7.0–7.1.3, javítva ágakra visszaportolva.
+# A javítás a core teljes csomagos (automatikus) frissítésének rövid ablakában kihasználható versenyhelyzetet zárja.
+_WP_119977_FIXED = {(7, 1): (7, 1, 4), (7, 0): (7, 0, 8), (6, 9): (6, 9, 11), (6, 8): (6, 8, 12),
+                    (6, 7): (6, 7, 11), (6, 6): (6, 6, 11), (6, 5): (6, 5, 14), (6, 4): (6, 4, 14),
+                    (6, 3): (6, 3, 14)}
 
 
 def _wordpress(body: str, out: list):
@@ -190,6 +195,91 @@ def _wordpress(body: str, out: list):
                       "WordPress SQL-injekció (WP_Query)", "WordPress SQL injection (WP_Query)",
                       f"WordPress {vs} — javítva: 6.8.6 (a teljes wp2shell-lánc a 6.8 ágat nem érinti)",
                       f"WordPress {vs} — fixed: 6.8.6 (the full wp2shell chain does not affect the 6.8 branch)", "fingerprint"))
+    # CVE-2026-119977 – core RCE a teljes csomagos core-frissítés ablakában (verseny). Érintett 4.7.0–7.1.3,
+    # a javítás ágakra visszaportolva. Független a wp2shell-lánctól (külön finding fut, ha a verzió érintett).
+    if (4, 7, 0) <= ver <= (7, 1, 3):
+        f977 = _WP_119977_FIXED.get(ver[:2])
+        if f977 is None:                         # 4.7–6.2: nincs ágankénti térképünk, de a tartományban érintett
+            fx, note_hu, note_en = None, "régi ág – frissítés egy támogatott, javított kiadásra", "legacy branch – upgrade to a supported fixed release"
+        else:
+            fx, note_hu, note_en = (f977 if ver < f977 else "__ok__"), "", ""
+        if fx != "__ok__":
+            fxs = ".".join(map(str, fx)) if fx else "7.1.4"
+            extra_hu = f" (ágankénti javítás: {fxs})" if fx else f" ({note_hu})"
+            extra_en = f" (branch fix: {fxs})" if fx else f" ({note_en})"
+            out.append(_f("wp-upgrade-rce-119977", "CVE-2026-119977", "high",
+                          "WordPress core RCE a frissítési ablakban", "WordPress core RCE during the upgrade window",
+                          f"WordPress {vs} — érintett 4.7.0–7.1.3; csak a teljes csomagos core-frissítés rövid ideje "
+                          f"alatt kihasználható versenyhelyzet{extra_hu} (aktívan kihasználva, CISA KEV)",
+                          f"WordPress {vs} — affected 4.7.0–7.1.3; exploitable only during the brief full-package core "
+                          f"upgrade race window{extra_en} (actively exploited, CISA KEV)", "fingerprint"))
+
+
+# ---------------- GitLab (self-managed) ----------------
+# Verzió best-effort a root/bejelentkező oldal HTML-jéből: CSAK akkor jelzünk CVE-t, ha a verzió ténylegesen
+# kiolvasható (pl. a lábléc/„Help" kiírja a kiadást). A modern GitLab a verziót hitelesítés nélkül NEM mutatja →
+# ilyenkor csak „észlelve" info marad (a webpack-hash alapú verzióbecslés karbantartott szótárat igényelne – nem tesszük).
+_GL_MARK = re.compile(r'content=["\']GitLab["\']\s+property=["\']og:site_name'
+                      r'|property=["\']og:site_name["\']\s+content=["\']GitLab'
+                      r'|<title>[^<]*\bGitLab\b|gl-sign-in|js-sign-in|data-testid=["\']sign-in'
+                      r'|/assets/webpack/', re.I)
+_GL_VER = re.compile(r'GitLab(?:\s+(?:Community|Enterprise)\s+Edition)?\s+v?(\d+)\.(\d+)\.(\d+)', re.I)
+# Ágankénti javított kiadások az advisory/CVE-rekord alapján (2026-11..12).
+_GL_85706 = {(18, 11): (18, 11, 12), (19, 0): (19, 0, 9), (19, 1): (19, 1, 8), (19, 2): (19, 2, 6), (19, 3): (19, 3, 2)}
+_GL_110264 = {(18, 11): (18, 11, 13), (19, 0): (19, 0, 10), (19, 1): (19, 1, 9), (19, 2): (19, 2, 9),
+              (19, 3): (19, 3, 6), (19, 4): (19, 4, 3), (19, 5): (19, 5, 1)}
+_GL_97229 = {(19, 2): (19, 2, 8), (19, 3): (19, 3, 5), (19, 4): (19, 4, 2)}
+
+
+def _gitlab(body: str, out: list):
+    """GitLab self-managed ujjlenyomat a root/bejelentkező HTML-ből. GET-only; verzió-alapú, ha kiolvasható."""
+    b = body or ""
+    if ("GitLab" not in b and "gitlab" not in b) or not _GL_MARK.search(b):
+        return
+    m = _GL_VER.search(b)
+    if not m:
+        out.append(_f("gitlab", "—", "info", "GitLab (self-managed) észlelve", "GitLab (self-managed) detected",
+                      "verzió nem olvasható ki (hitelesítés nélkül rejtett) – ellenőrizd a "
+                      "CVE-2026-85706 / CVE-2026-97229 / CVE-2026-110264 ellen",
+                      "version not readable (hidden without auth) – check against "
+                      "CVE-2026-85706 / CVE-2026-97229 / CVE-2026-110264", "fingerprint"))
+        return
+    ver = (int(m.group(1)), int(m.group(2)), int(m.group(3))); vs = ".".join(map(str, ver)); branch = ver[:2]
+    # CVE-2026-110264 – hitelesítés nélküli RCE (CVSS 10). Ágankénti javítás; a 18.10 és régebbi ágakra nincs javítás.
+    f1 = _GL_110264.get(branch)
+    if f1 and ver < f1:
+        out.append(_f("gitlab-rce-110264", "CVE-2026-110264", "critical",
+                      "GitLab hitelesítés nélküli RCE", "GitLab unauthenticated RCE",
+                      f"GitLab {vs} — javítva: {'.'.join(map(str, f1))} (CVSS 10)",
+                      f"GitLab {vs} — fixed: {'.'.join(map(str, f1))} (CVSS 10)", "fingerprint"))
+    elif not f1 and (10, 0, 0) <= ver < (18, 11, 0):
+        out.append(_f("gitlab-rce-110264", "CVE-2026-110264", "critical",
+                      "GitLab hitelesítés nélküli RCE", "GitLab unauthenticated RCE",
+                      f"GitLab {vs} — érintett (a ≤18.10 ágakra nincs javítás; frissíts támogatott kiadásra; CVSS 10)",
+                      f"GitLab {vs} — affected (no patch for ≤18.10 branches; upgrade to a supported release; CVSS 10)",
+                      "fingerprint"))
+    # CVE-2026-97229 – CI/CD regex-fordító RCE (CVSS 10, CISA KEV). Csak a 19.2–19.4 ágakat érinti.
+    f2 = _GL_97229.get(branch)
+    if f2 and ver < f2:
+        out.append(_f("gitlab-ci-regex-97229", "CVE-2026-97229", "critical",
+                      "GitLab CI/CD regex-fordító RCE", "GitLab CI/CD regex compiler RCE",
+                      f"GitLab {vs} — javítva: {'.'.join(map(str, f2))} (aktívan kihasználva, CISA KEV)",
+                      f"GitLab {vs} — fixed: {'.'.join(map(str, f2))} (actively exploited, CISA KEV)", "fingerprint"))
+    # CVE-2026-85706 – hitelesítés nélküli path traversal / fájlolvasás (CISA KEV). A 18.7–18.10 ágakra nincs javítás.
+    f3 = _GL_85706.get(branch)
+    if f3 and ver < f3:
+        out.append(_f("gitlab-file-read-85706", "CVE-2026-85706", "high",
+                      "GitLab hitelesítés nélküli path traversal (fájlolvasás)",
+                      "GitLab unauthenticated path traversal (file read)",
+                      f"GitLab {vs} — javítva: {'.'.join(map(str, f3))} (aktívan kihasználva, CISA KEV)",
+                      f"GitLab {vs} — fixed: {'.'.join(map(str, f3))} (actively exploited, CISA KEV)", "fingerprint"))
+    elif not f3 and (18, 7, 0) <= ver < (18, 11, 0):
+        out.append(_f("gitlab-file-read-85706", "CVE-2026-85706", "high",
+                      "GitLab hitelesítés nélküli path traversal (fájlolvasás)",
+                      "GitLab unauthenticated path traversal (file read)",
+                      f"GitLab {vs} — érintett (a 18.7–18.10 ágakra nincs javítás; frissíts támogatott kiadásra; CISA KEV)",
+                      f"GitLab {vs} — affected (no patch for 18.7–18.10 branches; upgrade to a supported release; CISA KEV)",
+                      "fingerprint"))
 
 
 def _sharepoint(headers, out: list):
@@ -220,6 +310,15 @@ def _sharepoint(headers, out: list):
                       "SharePoint missing-authentication privilege elevation",
                       f"{line} build 16.0.0.{build} — javítva: build {fixb} (aktívan kihasználva, CISA KEV)",
                       f"{line} build 16.0.0.{build} — fixed: build {fixb} (actively exploited, CISA KEV)", "fingerprint"))
+    # CVE-2026-70193 – SharePoint path traversal / RCE (CVSS 9.9, MSRC). Javított SE-build: 16.0.20326.20190
+    # (KB5002927, 2026. október). A header a build-számot a CU-verzió 4. komponenseként adja – ugyanazzal a
+    # (CU-trainek közt nem tökéletes) build-összevetéssel, mint a CVE-2026-56164; csak a Subscription Edition
+    # vonalra (a 2016/2019 javított build-je nincs megerősítve → nem jelezzük). Verzió-alapú, nem kihasználás.
+    if line == "SharePoint Subscription Edition" and build < 20190:
+        out.append(_f("sharepoint-path-traversal-70193", "CVE-2026-70193", "high",
+                      "SharePoint path traversal → RCE", "SharePoint path traversal → RCE",
+                      f"{line} build 16.0.0.{build} — javítva: build 20190 (16.0.20326.20190, KB5002927; CVSS 9.9)",
+                      f"{line} build 16.0.0.{build} — fixed: build 20190 (16.0.20326.20190, KB5002927; CVSS 9.9)", "fingerprint"))
 
 
 async def _owncloud(client, base: str, out: list):
@@ -292,7 +391,7 @@ async def fingerprint_cves(client, host: str, ports: list[int] | None = None) ->
             continue
     if root_base is None:
         return out
-    for fn in (_confluence, _wordpress):     # root HTML-alapú
+    for fn in (_confluence, _wordpress, _gitlab):     # root HTML-alapú
         try:
             fn(body, out)
         except Exception:  # noqa: BLE001
@@ -335,6 +434,20 @@ def _banner_findings_one(banner: str, port, out: list) -> None:
                           "glibc-Linux, a disztró-backport verzióemelés nélkül is javíthatta (ellenőrizd)",
                           f"OpenSSH {vs} (SSH banner, port {port}) — vulnerable 8.5p1–9.7p1, fixed 9.8p1; "
                           "glibc Linux, distro backports may fix without a version bump (verify)", "version"))
+        # OpenSSH *sshole – CVE-2026-123158 (jelszó-hitelesítés megkerülése, CISA KEV, aktívan kihasználva).
+        # Javítva 10.6p2 (2026-11-05). CSAK Linux + musl libc + PAM nélkül érintett (jellemzően Alpine) –
+        # a banner ezt NEM árulja el (a glibc-alapú disztrók, a PAM-ot használó és a nem-Linux rendszerek
+        # NEM érintettek). Ezért jelenlét/verzió-alapú „ellenőrizendő" jelzés, alacsony súllyal, nem egyezés.
+        if t < (10, 6, 2):
+            out.append(_f("openssh-sshole", "CVE-2026-123158", "low",
+                          "OpenSSH *sshole — jelszó-megkerülés musl libc-n (ellenőrizendő, KEV)",
+                          "OpenSSH *sshole — password bypass on musl libc (verify, KEV)",
+                          f"OpenSSH {vs} (SSH banner, {port}. port) — javítva 10.6p2; CSAK Linux + musl libc + "
+                          "PAM nélkül érintett (jellemzően Alpine), ez a bannerből nem dönthető el; a glibc-alapú / "
+                          "PAM-os rendszerek NEM érintettek (aktívan kihasználva, CISA KEV – ellenőrizd a libc/PAM-ot)",
+                          f"OpenSSH {vs} (SSH banner, port {port}) — fixed 10.6p2; affected ONLY on Linux + musl libc "
+                          "without PAM (typically Alpine), which the banner cannot confirm; glibc / PAM systems are "
+                          "NOT affected (actively exploited, CISA KEV – verify libc/PAM)", "version"))
     elif _SSH_ERLANG_RE.search(b):
         # Erlang/OTP SSH – CVE-2025-32433 (CVSS 10, CISA KEV, aktívan kihasználva). A banner az SSH-app
         # verzióját adja, NEM az OTP-verziót → jelenlét-alapú „ellenőrizd" jelzés, nem pontos verzióegyezés.
