@@ -26,7 +26,7 @@ import time
 
 import httpx
 
-from . import enrich
+from . import enrich, subscriber
 from . import brandefense, discovery, extdisc
 from . import fingerprint as fp
 from . import netchecks as nc
@@ -147,6 +147,7 @@ class Engine:
                     sources.gather(self.domain, client),
                     enrich.detect_wildcard(self.domain))
                 cand = sorted(h for h in hosts if h == self.domain or h.endswith("." + self.domain))
+                cand = self._drop_subscriber(cand)
                 if len(cand) > self.max_hosts:
                     self.db.set_note(self.id, f"{len(cand)} jelölt host → az első {self.max_hosts} feldolgozva (RECON_MAX_HOSTS).")
                     cand = cand[:self.max_hosts]
@@ -270,6 +271,15 @@ class Engine:
         finally:
             _ENGINES.pop(self.id, None)
 
+    def _drop_subscriber(self, names: list[str]) -> list[str]:
+        """Előfizetői PTR-nevek (`*.dsl.pool.<isp>`) kihagyása; a darabszám a `subscriber_skipped`-ben és a note-ban."""
+        kept, dropped = subscriber.split(names)
+        if dropped:
+            self.subscriber_skipped = getattr(self, "subscriber_skipped", 0) + len(dropped)
+            self.db.set_note(self.id, f"{self.subscriber_skipped} előfizetői (ügyfél) reverse-DNS név kihagyva "
+                                      f"(RECON_KEEP_SUBSCRIBER=1-gyel visszakapcsolható).")
+        return kept
+
     async def _discover(self, bases: list[str], extra: dict | None = None, progress=None) -> dict[str, dict]:
         """CT-alapú aldomén-felderítés a megadott domainekre (sources.gather + wildcard), az ÚJ hostok
         feloldása + gazdagítása a leltárba (`extra` mezőkkel). Cap: RECON_MAX_HOSTS. -> az új hostok."""
@@ -302,7 +312,9 @@ class Engine:
                     await enum_one(base)
             await asyncio.gather(*(guarded(b) for b in bases))
         room = max(0, self.max_hosts - len(existing))
-        new = sorted(all_cand - existing)[:room]
+        new = sorted(all_cand - existing)
+        new = self._drop_subscriber(new)
+        new = new[:room]
         if len(all_cand - existing) > room:
             self.db.set_note(self.id, f"{len(all_cand)} aldomén-jelölt → az első {room} új feldolgozva (RECON_MAX_HOSTS).")
         if wildcards:
@@ -345,7 +357,10 @@ class Engine:
         want: list[str] = []
         for t in list(hosts) + list(ips):
             t = (t or "").strip().lower().rstrip(".")
-            if not t or t in existing or t in want:
+            if t and t not in ips and subscriber.enabled() and subscriber.is_subscriber(t):
+                self.subscriber_skipped = getattr(self, "subscriber_skipped", 0) + 1
+                skipped.append({"target": t, "reason": "subscriber reverse-DNS name (customer line), not infrastructure"})
+            elif not t or t in existing or t in want:
                 skipped.append({"target": t, "reason": "already in inventory" if t else "empty"})
             elif t in ip_owner:
                 skipped.append({"target": t, "reason": f"already covered by host {ip_owner[t]}"})

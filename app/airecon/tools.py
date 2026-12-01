@@ -266,8 +266,13 @@ async def _discover(ctx, a):
         return {"error": "no valid domain"}
     eng = ctx.engine()
     depth = ctx.scope.child_depth(parent)
+    before = getattr(eng, "subscriber_skipped", 0)
     new = await eng._discover(doms, {"ai_depth": depth, "found_by": a["from_host"] or "seed"})
-    return {"domains": doms, "added": len(new), "new_hosts": sorted(new)[:100], "depth": depth}
+    out = {"domains": doms, "added": len(new), "new_hosts": sorted(new)[:100], "depth": depth}
+    skipped = getattr(eng, "subscriber_skipped", 0) - before
+    if skipped:
+        out["subscriber_names_skipped"] = skipped   # ügyfél-PTR nevek (*.pool.<isp>), nem infrastruktúra
+    return out
 
 
 async def _dns_probe(ctx, a):

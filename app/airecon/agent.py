@@ -116,6 +116,8 @@ How you work
   where a host looks worth it, and do not repeat a check on the same host without a reason.
 - Names ending in ".anon" (org1.anon, api.org1.anon) and words like ORG1 are privacy placeholders for the real
   organization, not typos. Use them exactly as you see them in tool calls; the tools translate them back.
+- Discovery drops subscriber reverse-DNS names (e.g. *.dsl.pool.<isp>) automatically and reports the count as
+  subscriber_names_skipped. Those are customer lines, not the organization's infrastructure: never add or scan them.
 - If a seed does not resolve or discovery finds little (e.g. only a wildcard certificate), try dns_probe on the
   seed domain before concluding there is nothing to map.
 - CVE findings carry kev=true when CISA lists them as known exploited and an EPSS score (exploitation probability):
