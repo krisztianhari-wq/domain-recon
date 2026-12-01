@@ -333,13 +333,77 @@ async def _tyk(client, origin, host=None):
               parts_hu[0], parts_en[0])
 
 
+async def _litellm(client, origin, host=None):
+    """LiteLLM proxy (BerriAI). Azonosítás: a védtelen /health/readiness `litellm_version` mezője (a v1.84-nél
+    régebbi kiadások nyilvánosan adják), vagy a védtelen /health/liveliness pontos „I'm alive!” válasza.
+    CVE-2026-40217 (guardrail sandbox-escape RCE, CISA KEV): 1.81.8 ≤ verzió < 1.83.10. Csak GET."""
+    r = await _get(client, f"{origin}/health/readiness", host)
+    ver = ""
+    ident = False
+    if r and r[0] == 200:
+        try:
+            j = json.loads(r[1])
+        except ValueError:
+            j = None
+        if isinstance(j, dict) and "litellm_version" in j:
+            ident = True
+            ver = str(j.get("litellm_version") or "")
+    if not ident:
+        a = await _get(client, f"{origin}/health/liveliness", host)
+        if not (a and a[0] == 200 and a[1].strip().strip('"') == "I'm alive!"):
+            return None
+    t = _vtuple(ver)
+    if t and (1, 81, 8) <= t < (1, 83, 10):
+        return _f("svc-litellm", "high", "LiteLLM", ver,
+                  "LiteLLM proxy — sebezhető verzió (guardrail sandbox-escape RCE)",
+                  "LiteLLM proxy — vulnerable version (guardrail sandbox escape RCE)",
+                  f"LiteLLM {ver} (1.81.8–1.83.9, javítva 1.83.10, CVE-2026-40217, CISA KEV), /health/readiness alapján",
+                  f"LiteLLM {ver} (1.81.8–1.83.9, fixed in 1.83.10, CVE-2026-40217, CISA KEV), via /health/readiness",
+                  cve="CVE-2026-40217")
+    # Auth-állapot: a /v1/models master key nélkül (nincs beállítva) 200-at ad → nyílt proxy
+    m = await _get(client, f"{origin}/v1/models", host)
+    if m and m[0] == 200 and '"data"' in (m[1] or ""):
+        return _f("svc-litellm", "high", "LiteLLM", ver,
+                  "LiteLLM proxy — auth nélkül elérhető", "LiteLLM proxy — reachable without auth",
+                  f"/v1/models auth nélkül listáz modelleket; LiteLLM {ver or '?'}",
+                  f"/v1/models lists models without auth; LiteLLM {ver or '?'}")
+    return _f("svc-litellm", "low", "LiteLLM", ver,
+              "Elérhető LiteLLM proxy", "Reachable LiteLLM proxy",
+              f"LiteLLM {ver or 'verzió rejtett'} elérhető ({origin})",
+              f"LiteLLM {ver or 'version hidden'} reachable ({origin})")
+
+
+async def _gpustack(client, origin, host=None):
+    """GPUStack: a védtelen /version pontosan {"version", "git_commit"}. CVE-2026-102895 (auth-bypass, loopback
+    kérés = admin, CVSS 9.8, CISA KEV): verzió < 2.2.0. Csak GET, a bypasst NEM próbáljuk ki."""
+    r = await _get(client, f"{origin}/version", host)
+    try:
+        j = json.loads(r[1]) if r and r[0] == 200 else None
+    except ValueError:
+        j = None
+    if not (isinstance(j, dict) and set(j) == {"version", "git_commit"}):
+        return None
+    hz = await _get(client, f"{origin}/healthz", host)       # a GPUStack /healthz törzse "ok"
+    if not (hz and hz[0] == 200 and hz[1].strip().strip('"') == "ok"):
+        return None
+    ver = str(j.get("version") or "")
+    if _lt(ver, (2, 2, 0)):
+        return _f("svc-gpustack", "critical", "GPUStack", ver,
+                  "GPUStack — sebezhető verzió (auth-bypass, admin)", "GPUStack — vulnerable version (auth bypass to admin)",
+                  f"GPUStack {ver} < 2.2.0 (CVE-2026-102895, CISA KEV), /version alapján",
+                  f"GPUStack {ver} < 2.2.0 (CVE-2026-102895, CISA KEV), via /version", cve="CVE-2026-102895")
+    return _f("svc-gpustack", "low", "GPUStack", ver,
+              "Elérhető GPUStack", "Reachable GPUStack",
+              f"GPUStack {ver or '?'} elérhető (/version)", f"GPUStack {ver or '?'} reachable (/version)")
+
+
 # Reverse proxy mögötti (80/443 vagy a felderített web-port) telepítésekhez: minden detektor.
 DETECTOR_PAR = 4          # egy hoston egyszerre futó detektorok
 _WEB_DETECTORS = [_openwebui, _flowise, _langflow, _n8n, _grafana, _cacti, _zabbix, _ollama, _netdata, _prometheus, _portainer,
-                  _tyk]
+                  _tyk, _litellm, _gpustack]
 # Közvetlen IP:port – a jellemző default portok (proxy nélkül kitett szolgáltatások).
 _PORT_DETECTORS = {11434: _ollama, 19999: _netdata, 9090: _prometheus, 9000: _portainer, 9443: _portainer,
-                   3000: _grafana, 7860: _langflow, 5678: _n8n, 8080: _openwebui}
+                   3000: _grafana, 7860: _langflow, 5678: _n8n, 8080: _openwebui, 4000: _litellm}
 
 
 def _web_scheme_for(open_ports):

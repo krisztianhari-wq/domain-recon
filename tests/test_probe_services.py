@@ -81,5 +81,50 @@ class TykTest(unittest.TestCase):
         self.assertIsNone(self.run_probe({"/hello": (200, '{"status":"ok"}'), "/tyk/apis": (403, "Forbidden")}))
 
 
+class LiteLLMTest(unittest.TestCase):
+    def run_probe(self, routes):
+        return asyncio.run(ps._litellm(_Client(routes), "https://llm.example.com"))
+
+    def test_vulnerable_version(self):
+        f = self.run_probe({"/health/readiness": (200, '{"status":"healthy","litellm_version":"1.83.9"}')})
+        self.assertEqual((f["severity"], f["cve"], f["version"]), ("high", "CVE-2026-40217", "1.83.9"))
+
+    def test_fixed_version_boundaries(self):
+        ok = '{"status":"healthy","litellm_version":"%s"}'
+        self.assertEqual(self.run_probe({"/health/readiness": (200, ok % "1.83.10")})["cve"], "")
+        self.assertEqual(self.run_probe({"/health/readiness": (200, ok % "1.81.7")})["cve"], "")
+        self.assertEqual(self.run_probe({"/health/readiness": (200, ok % "1.81.8")})["cve"], "CVE-2026-40217")
+
+    def test_open_proxy(self):
+        f = self.run_probe({"/health/readiness": (200, '{"litellm_version":"1.84.1"}'),
+                            "/v1/models": (200, '{"data":[{"id":"gpt"}]}')})
+        self.assertEqual((f["severity"], f["cve"]), ("high", ""))
+
+    def test_hidden_version_via_liveliness(self):
+        f = self.run_probe({"/health/liveliness": (200, '"I\'m alive!"'), "/v1/models": (401, "{}")})
+        self.assertEqual((f["id"], f["severity"], f["version"]), ("svc-litellm", "low", ""))
+
+    def test_other_app_is_not_litellm(self):
+        self.assertIsNone(self.run_probe({"/health/readiness": (200, '{"status":"ok"}'),
+                                          "/health/liveliness": (200, "ok")}))
+
+
+class GpuStackTest(unittest.TestCase):
+    def run_probe(self, routes):
+        return asyncio.run(ps._gpustack(_Client(routes), "https://gpu.example.com"))
+
+    def test_vulnerable(self):
+        f = self.run_probe({"/version": (200, '{"version":"v2.1.1","git_commit":"abc"}'), "/healthz": (200, '"ok"')})
+        self.assertEqual((f["severity"], f["cve"], f["version"]), ("critical", "CVE-2026-102895", "v2.1.1"))
+
+    def test_fixed(self):
+        f = self.run_probe({"/version": (200, '{"version":"2.2.0","git_commit":"abc"}'), "/healthz": (200, '"ok"')})
+        self.assertEqual((f["severity"], f["cve"]), ("low", ""))
+
+    def test_other_version_endpoint_is_not_gpustack(self):
+        self.assertIsNone(self.run_probe({"/version": (200, '{"version":"1.0"}'), "/healthz": (200, "ok")}))
+        self.assertIsNone(self.run_probe({"/version": (200, '{"version":"2.1.1","git_commit":"x"}')}))
+
+
 if __name__ == "__main__":
     unittest.main()
