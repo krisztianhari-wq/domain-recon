@@ -31,6 +31,18 @@ class AnonTest(unittest.TestCase):
         self.assertIn("8.8.4.0/24", back)
         self.assertEqual(a.back_obj({"hosts": [a.out("www.examplecorp.com")]}), {"hosts": ["www.examplecorp.com"]})
 
+    def test_brand_placeholder_reversed_in_bucket_forms(self):
+        # A felhő-tároló / kód / kapcsolódó-domain eredmény kötőjeles, kisbetűs márka-alakokat ad (org1-prod).
+        a = Anonymizer(["examplecorp.com"])
+        back = a.back("S3 org1, org1-prod, org1-public and GCS org1, org1-logs, org1-test")
+        self.assertNotIn("org1", back)
+        self.assertIn("examplecorp-prod", back)
+        self.assertIn("examplecorp-logs", back)
+        self.assertEqual(a.back("S3 ORG1-prod"), "S3 examplecorp-prod")   # nagybetűs alak is jó marad
+        self.assertEqual(a.back("ORG10-x"), "ORG10-x")                    # ORG1 nem eszi meg az ORG10-et
+        # eszköz-bemenet: a kisbetűs kulcsszó is valódi márkára fordul a keresés ELŐTT
+        self.assertEqual(a.back_obj({"keywords": ["org1"]}), {"keywords": ["examplecorp"]})
+
     def test_disabled_is_identity(self):
         a = Anonymizer(["examplecorp.com"], enabled=False)
         self.assertEqual(a.out("examplecorp.com 8.8.8.8"), "examplecorp.com 8.8.8.8")

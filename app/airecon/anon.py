@@ -83,8 +83,11 @@ class Anonymizer:
             return text
         for real, ph in self._dom:
             text = re.sub(re.escape(ph), real, text, flags=re.I)
+        # A márka-helyőrzőt kis-/nagybetűtől függetlenül fordítjuk vissza: a felhő-tároló / kód / kapcsolódó-domain
+        # eredmény kötőjeles, kisbetűs alakokat ad (org1-prod, org1-public), amit a nagybetűs str.replace nem talált
+        # (2026-12-01). A `(?!\d)` miatt ORG1 nem eszi meg az ORG10… tokenek elejét.
         for real, ph in self._brand:
-            text = text.replace(ph, real)
+            text = re.sub(re.escape(ph) + r"(?!\d)", real, text, flags=re.I)
         # a modell néha nem létező helyőrzőt ír (2026-11-30: 198.18.0.11 egy riportban) → jelölve, nem ál-IP-ként
         text = _IPV4.sub(lambda m: self._ip_rev.get(m.group(0), _unmapped(m.group(0))), text)
         return _ORG_DOM.sub("[unmapped domain]", text)
