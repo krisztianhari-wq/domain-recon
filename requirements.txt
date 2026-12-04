@@ -13,3 +13,4 @@ pydantic_core==2.46.5
 openpyxl==3.1.5
 reportlab==4.2.5
 anthropic==2.14.0
+opentelemetry-api<1.46  # fastapi 0.142.x + otel-api 1.46: get_logger-ütközés → 500 (2026-12-04)
