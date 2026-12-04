@@ -1,0 +1,42 @@
+"""main.py indítási védelmek: proxy-titok kötelező szerver-módban, RECON_ALLOW_PRIVATE alapértelmezések."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = tempfile.mkdtemp(prefix="recon-guard-")
+
+
+def _import(env: dict, code="import app.main as m; print(m.SERVER_MODE, m.ALLOW_PRIVATE)"):
+    e = {k: v for k, v in os.environ.items() if not k.startswith("RECON_")}
+    e.update(env, RECON_DATA=TMP)
+    return subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=e, capture_output=True, text=True)
+
+
+class GuardTest(unittest.TestCase):
+    def test_local_mode_ok_private_allowed(self):
+        r = _import({})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.split(), ["False", "True"])
+
+    def test_server_mode_requires_secret(self):
+        for env in ({"RECON_ALLOWED_HOSTS": "x.example"},
+                    {"RECON_ALLOWED_HOSTS": "x.example", "RECON_PROXY_SECRET": "short"},
+                    {"RECON_PROXY_SECRET": "a" * 31}):
+            r = _import(env)
+            self.assertNotEqual(r.returncode, 0, env)
+            self.assertIn("RECON_PROXY_SECRET", r.stderr)
+
+    def test_server_mode_private_off_by_default(self):
+        env = {"RECON_ALLOWED_HOSTS": "x.example", "RECON_PROXY_SECRET": "a" * 32}
+        r = _import(env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.split(), ["True", "False"])
+        r = _import({**env, "RECON_ALLOW_PRIVATE": "1"})
+        self.assertEqual(r.stdout.split(), ["True", "True"])
+
+
+if __name__ == "__main__":
+    unittest.main()

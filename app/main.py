@@ -49,6 +49,18 @@ KEEP = int(os.getenv("RECON_KEEP", "60"))
 MAX_BODY = 4096
 IMPORT_MAX = int(os.getenv("RECON_IMPORT_MAX", str(8 * 1024 * 1024)))   # XLS/CSV-import feltöltési korlát
 PROXY_SECRET = os.getenv("RECON_PROXY_SECRET", "")   # ha be van állítva, csak a Caddy X-Recon-Proxy fejlécét fogadjuk el
+# Szerver/proxy-mód: RECON_ALLOWED_HOSTS vagy RECON_PROXY_SECRET be van állítva (a helyi futtatásnál egyik sincs).
+# Ilyenkor a hiányzó/rövid titok végzetes (nincs fail-open).
+SERVER_MODE = bool(ALLOWED or PROXY_SECRET)
+if SERVER_MODE and len(PROXY_SECRET) < 32:
+    raise SystemExit("RECON_PROXY_SECRET must be set to at least 32 characters in server mode "
+                     "(RECON_ALLOWED_HOSTS / RECON_PROXY_SECRET is set); refusing to start without the proxy gate.")
+# Privát/belső IP szkennelése: helyben alapból engedett, szerver-módban alapból tiltott; RECON_ALLOW_PRIVATE=1/0 felülírja.
+ALLOW_PRIVATE = os.getenv("RECON_ALLOW_PRIVATE", "0" if SERVER_MODE else "1").strip().lower() in ("1", "true", "yes")
+
+
+def _want_private(v) -> bool:
+    return ALLOW_PRIVATE and bool(v)
 
 HOST_RE = re.compile(r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))+$")
 
@@ -79,7 +91,7 @@ async def guard(request: Request, call_next):
     if request.url.path == "/healthz":
         return await call_next(request)
     # mélységi védelem: csak a fordított proxy (Caddy) közös titkát hordozó kérés megy át
-    if PROXY_SECRET:
+    if PROXY_SECRET:   # szerver-módban a titok kötelező (indításkor ellenőrizve), így ez nem lehet üres
         if not hmac.compare_digest(request.headers.get("x-recon-proxy", ""), PROXY_SECRET):
             return PlainTextResponse("forbidden", status_code=403)
         # a kezdeményező e-mailt csak ellenőrzött proxy-titok mellett fogadjuk el (különben a fejléc hamisítható)
@@ -344,7 +356,7 @@ async def api_import(request: Request):
         raise
     except Exception:  # noqa: BLE001
         raise HTTPException(400, "Nem olvasható fájl (XLSX vagy CSV kell).")
-    allow_private = request.query_params.get("private") in ("1", "true", "yes")
+    allow_private = _want_private(request.query_params.get("private") in ("1", "true", "yes"))
     ips, raw_count = _parse_targets(cells, allow_private)
     domains, dom_raw = _parse_domains(cells)
     return {"ips": ips, "domains": domains,
@@ -377,7 +389,7 @@ def _active_opts(payload: dict) -> dict:
         "intensity": payload.get("intensity", "polite") if payload.get("intensity") in engine.INTENSITY else "polite",
         "scan_ports": bool(payload.get("scan_ports", True)),
         "brute": bool(payload.get("brute", False)),
-        "allow_private": bool(payload.get("allow_private", False)),
+        "allow_private": _want_private(payload.get("allow_private", False)),
     }
 
 
@@ -393,7 +405,7 @@ async def api_scan(request: Request, payload: dict = Body(...)):
     src = str(payload.get("source") or "").strip()[:60]
     if isinstance(hosts_in, list) and hosts_in:          # XLS/CSV-import: domain-lista (leltár; IP-k is mehetnek)
         doms, _ = _parse_domains(hosts_in)
-        ips2, _ = _parse_targets(ips_in or [], bool(payload.get("allow_private")))
+        ips2, _ = _parse_targets(ips_in or [], _want_private(payload.get("allow_private")))
         if not doms and not ips2:
             raise HTTPException(400, "Nincs érvényes domain/IP a listában.")
         total = len(doms) + len(ips2)
@@ -403,7 +415,7 @@ async def api_scan(request: Request, payload: dict = Body(...)):
         opts["target_ips"] = ips2
         opts["target_total"] = total
     elif isinstance(ips_in, list) and ips_in:            # XLS/CSV-import: kész IP-lista
-        ips, _raw = _parse_targets(ips_in, bool(payload.get("allow_private")))
+        ips, _raw = _parse_targets(ips_in, _want_private(payload.get("allow_private")))
         if not ips:
             raise HTTPException(400, "Nincs érvényes (publikus) IP a listában.")
         total = len(ips)

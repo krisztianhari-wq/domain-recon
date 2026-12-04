@@ -28,9 +28,14 @@ conscious, documented choices.
 - **Authentication:** the web UI is meant to sit behind a reverse proxy that enforces authentication; the
   app ships with no built-in auth and should not be exposed directly.
 - **Isolation:** run it on a network where only the proxy can reach it; do not publish the container port.
-- **Proxy secret (optional):** if `RECON_PROXY_SECRET` is set, the app only accepts requests carrying the
-  matching `X-Recon-Proxy` header (constant-time compare); `/healthz` is exempt. This blocks direct access
-  even if the proxy is bypassed.
+- **Proxy secret (required in server mode):** the app only accepts requests carrying the matching
+  `X-Recon-Proxy` header (constant-time compare); `/healthz` is exempt. This blocks direct access even if the
+  proxy is bypassed. In server mode (`RECON_ALLOWED_HOSTS` or `RECON_PROXY_SECRET` set) a missing or short
+  (< 32 chars) secret aborts startup instead of silently disabling the gate.
+- **DNS rebinding:** active HTTP probes use a client (`app/pin.py`) that resolves the name once at connect time,
+  drops non-global addresses (IPv4-mapped IPv6 unwrapped) and connects to the vetted IP, keeping Host / SNI /
+  certificate verification on the hostname.
+- **Private IPs:** `RECON_ALLOW_PRIVATE` (default off in server mode) gates the "include private IPs" option.
 
 ## Reviewed, no issue
 - **Stored XSS (from scanned content):** a malicious server's HTML `<title>`, `Server` header, SSH/SMTP

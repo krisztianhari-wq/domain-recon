@@ -141,7 +141,8 @@ python -m app.cli airecon example.com --authorized --budget 5 --minutes 60   # A
 | `RECON_MAX_HOSTS` | cap on hosts processed per scan (default 750) |
 | `RECON_MAX_SOCKETS` | global cap on concurrent TCP connections (default 512) |
 | `RECON_KEEP` | number of scans retained (default 60) |
-| `RECON_PROXY_SECRET` | if set, only requests carrying the matching `X-Recon-Proxy` header are served |
+| `RECON_PROXY_SECRET` | only requests carrying the matching `X-Recon-Proxy` header are served. **Required (>= 32 chars) in server mode** (when `RECON_ALLOWED_HOSTS` or this variable is set); the app refuses to start otherwise. Local runs (neither set) are ungated |
+| `RECON_ALLOW_PRIVATE` | `1`/`0`: allow scanning private/internal IPs from the UI/API. Default: on for local runs, **off in server mode** |
 | `DNS_RESOLVERS` | resolvers for DNS checks (default `1.1.1.1,8.8.8.8`) |
 | `RECON_IMPORT_MAX` | maximum size of an imported list file |
 | `RECON_LIGHT_HOSTS` | hosts probed in parallel by the CVE / exposed-tools phases (default 6) |

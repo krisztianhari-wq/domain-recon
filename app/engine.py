@@ -38,7 +38,7 @@ from . import probe_services
 from . import pqscan
 from . import seocheck
 from . import sources
-from . import oidccheck, vulncheck
+from . import oidccheck, pin, vulncheck
 from .ports import EXPECTED_WEB, TLS_PORTS, resolve_profile, svc
 
 UA = "domain-recon/0.2 (+sadrobot; attack-surface mapping)"
@@ -80,6 +80,8 @@ def scannable(ip: str, allow_private: bool) -> bool:
         a = ipaddress.ip_address(ip)
     except ValueError:
         return False
+    if a.version == 6 and a.ipv4_mapped:   # ::ffff:127.0.0.1 a beágyazott IPv4-ként számít
+        a = a.ipv4_mapped
     if a.is_loopback or a.is_link_local or a.is_unspecified or a.is_reserved or a.is_multicast:
         return False
     if a.is_global:
@@ -511,7 +513,8 @@ class Engine:
             self.db.set_active_progress(self.id, "scan", 0, total)
             sem = asyncio.Semaphore(self.hc)
             done = 0
-            async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=False, verify=False) as client:
+            async with pin.pinned_client(lambda ip: scannable(ip, self.allow_private), headers={"User-Agent": UA},
+                                            follow_redirects=False, verify=False) as client:
 
                 async def one(host: str, d: dict):
                     nonlocal done
@@ -691,7 +694,8 @@ class Engine:
             sem = asyncio.Semaphore(max(self.hc, LIGHT_HOSTS))
             found: dict[str, list] = {}
             done = 0
-            async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=False, verify=False) as client:
+            async with pin.pinned_client(lambda ip: scannable(ip, self.allow_private), headers={"User-Agent": UA},
+                                            follow_redirects=False, verify=False) as client:
 
                 async def one(host: str, d: dict):
                     nonlocal done
@@ -824,7 +828,8 @@ class Engine:
             sem = asyncio.Semaphore(max(self.hc, LIGHT_HOSTS))
             found: dict[str, list] = {}
             done = 0
-            async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=False, verify=False) as client:
+            async with pin.pinned_client(lambda ip: scannable(ip, self.allow_private), headers={"User-Agent": UA},
+                                            follow_redirects=False, verify=False) as client:
 
                 async def one(host: str, d: dict):
                     nonlocal done
@@ -879,7 +884,8 @@ class Engine:
             self.db.set_disco_progress(self.id, "disco", 0, total)
             sem = asyncio.Semaphore(max(self.hc, LIGHT_HOSTS))
             done = 0
-            async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=False, verify=False) as client:
+            async with pin.pinned_client(lambda ip: scannable(ip, self.allow_private), headers={"User-Agent": UA},
+                                            follow_redirects=False, verify=False) as client:
 
                 async def one(host: str, d: dict):
                     nonlocal done
@@ -918,7 +924,7 @@ class Engine:
             allow = lambda ip: scannable(ip, self.allow_private)   # noqa: E731
             done = 0
             limits = httpx.Limits(max_connections=4, max_keepalive_connections=2)
-            async with httpx.AsyncClient(timeout=seocheck.TIMEOUT, verify=True, limits=limits) as client:
+            async with pin.pinned_client(allow, timeout=seocheck.TIMEOUT, verify=True, limits=limits) as client:
                 for url in full:
                     self._check()
                     fx = seocheck._Fetcher(client, allow)
