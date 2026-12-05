@@ -135,7 +135,7 @@ async def selftest() -> bool:
     try:
         srv = await asyncio.start_server(handle, "127.0.0.1", 0)
         port = srv.sockets[0].getsockname()[1]
-        url = f"http://localhost:{port}/"
+        url = f"http://127.0.0.1:{port}/"   # IP-literál: nem függ a feloldótól
         seen: list[str] = []
 
         def deny(ip):
