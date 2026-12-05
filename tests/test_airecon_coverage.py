@@ -249,13 +249,19 @@ class BaselineTest(unittest.TestCase):
         async def posture(domain):
             self.calls.append(("posture", domain))
             return {"mx": ["10 mx.example.com"], "spf_ok": True, "dmarc": "v=DMARC1; p=none", "dmarc_ok": True, "caa": [],
-                    "dnssec": False}
+                    "dnssec": False,
+                    "mail": {"v": 1, "items": [{"id": "dmarc", "level": "warn", "hu": "p=none", "en": "DMARC p=none (monitor only)"}],
+                             "spf": {}, "dmarc": {}, "dkim": {}, "mta_sts": {}, "tls_rpt": {}}}
 
         for name, fn in (("discover_subdomains", disc), ("lookalike_domains", lk), ("port_scan", ports), ("exposed_tools", svc)):
             p = mock.patch.dict(tl._HANDLERS, {name: fn})
             p.start()
             self.addCleanup(p.stop)
-        for target, name, fn in ((enrich, "domain_posture", posture), (sc.Scope, "load_ns", _noop)):
+        async def deleg(domain, p=None):
+            return []
+
+        for target, name, fn in ((enrich, "domain_posture", posture), (sc.Scope, "load_ns", _noop),
+                                 (ag.takeover, "delegation_check", deleg)):
             p = mock.patch.object(target, name, fn)
             p.start()
             self.addCleanup(p.stop)
@@ -294,7 +300,7 @@ class BaselineTest(unittest.TestCase):
         self.assertIn("lookalike domains of example.com: 2 registered", first)
         self.assertIn("Coverage so far", first)
         kinds = [(e["kind"], e["payload"].get("tool")) for e in Store(self.db).events(run_id)]
-        self.assertIn(("tool_call", "dns_posture"), kinds)
+        self.assertIn(("tool_call", "dns_email_posture"), kinds)
         self.assertIn(("tool_call", "discover_subdomains"), kinds)
         # a lefedettségi mátrix a futás végén befagyott és tárolt
         run_row = Store(self.db).get_run(run_id)
@@ -312,6 +318,29 @@ class BaselineTest(unittest.TestCase):
         self.assertTrue(run_row["coverage"]["domains"]["example.com"]["posture"]["spf_ok"])
         # a záró összegzés kéri a mátrix-összesítést
         self.assertIn("Coverage matrix totals", client.calls[-1]["messages"][-1]["content"])
+
+    def test_baseline_posture_goes_to_scan_and_covers_extra_domains(self):
+        # a leltárban a seed domain alatt kívül egy bizonyítékkal (shared_ns) in-scope másik regisztrált domain is van
+        async def disc2(ctx, a):
+            self.db.upsert_host(ctx.scan_id, "www.example.com", _host("www.example.com", OVH, ai_depth=1, resolve="ok", found_by="seed"))
+            self.db.upsert_host(ctx.scan_id, "old.example.org", _host("old.example.org", OVH, ai_depth=1, resolve="ok",
+                                                                      found_by="seed", scope="active_allowed"))
+            return {"added": 2}
+        async def keep(ctx):
+            return {h["host"]: ("active_allowed", []) for h in self.db.hosts(ctx.scan_id)}
+        with mock.patch.dict(tl._HANDLERS, {"discover_subdomains": disc2}), \
+                mock.patch.object(tl, "refresh_scope", keep), mock.patch.object(ag.rtools, "refresh_scope", keep):
+            client, run_id, res = self.go([resp([use(1, "dns_email_posture", intent="x", goal_id=0, domain="example.com"),
+                                                  use(2, "finish", reason="done")]), resp([text("S")], stop="end_turn")])
+        scan = self.db.get_scan(run_id)
+        self.assertEqual(scan["posture"]["mail"]["items"][0]["id"], "dmarc")        # a klasszikus scannel azonos mező
+        self.assertIn("example.org", scan["posture"]["others"])
+        self.assertEqual([c for c in self.calls if c[0] == "posture"], [("posture", "example.com"), ("posture", "example.org")])
+        m = Store(self.db).get_run(run_id)["coverage"]["matrix"]
+        self.assertEqual({r["host"]: r["cells"]["posture"] for r in m["rows"]}["old.example.org"], "n_a")
+        # az eszköz a gyorsítótárból válaszol (nem kérdez újra), a tartalmi értékelést adja
+        self.assertEqual(len([c for c in self.calls if c == ("posture", "example.com")]), 1)
+        self.assertIn("DMARC p=none", client.calls[0]["messages"][0]["content"])
 
     def test_baseline_is_evidence_for_findings(self):
         client, run_id, res = self.go([
