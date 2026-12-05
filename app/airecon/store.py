@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS ai_runs(
   error         TEXT,
   snapshot      TEXT,                -- JSON: hostonként él-e, megerősített portok, találatok (diffhez)
   diff          TEXT,                -- JSON: eltérés az előző futáshoz (ugyanazok a seedek)
-  prev_run      TEXT                 -- az összevetett előző futás id-je
+  prev_run      TEXT,                -- az összevetett előző futás id-je
+  coverage      TEXT                 -- JSON: lefedettségi jelölések + a futás végén befagyasztott host×ellenőrzés mátrix
 );
 CREATE TABLE IF NOT EXISTS ai_events(
   id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,9 +43,10 @@ CREATE INDEX IF NOT EXISTS ai_events_run ON ai_events(run_id, id);
 """
 
 _RUN_FIELDS = {"status", "spent_usd", "tokens", "critical", "finished", "summary", "error", "snapshot", "diff", "prev_run",
-               "hidden"}
-_JSON_FIELDS = ("tokens", "snapshot", "diff")
-_ADDED_COLS = {"snapshot": "TEXT", "diff": "TEXT", "prev_run": "TEXT", "hidden": "INTEGER DEFAULT 0", "started_by": "TEXT"}   # régi adatbázis pótlása
+               "hidden", "coverage"}
+_JSON_FIELDS = ("tokens", "snapshot", "diff", "coverage")
+_ADDED_COLS = {"snapshot": "TEXT", "diff": "TEXT", "prev_run": "TEXT", "hidden": "INTEGER DEFAULT 0", "started_by": "TEXT",
+               "coverage": "TEXT"}   # régi adatbázis pótlása
 
 
 class Store:

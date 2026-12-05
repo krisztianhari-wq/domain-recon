@@ -108,6 +108,19 @@ def _grouped_md(rows: list[dict]) -> list[str]:
     return L
 
 
+def _cov_html(m: dict | None, en: bool) -> str:
+    """Lefedettségi mátrix (host × ellenőrzés): összesítő tábla + a rések hostonként."""
+    if not m or not m.get("rows"):
+        return ""
+    from app.airecon import coverage as C
+    head = "".join(f"<th>{E(x)}</th>" for x in C.TABLE_HEAD)
+    body = "".join("<tr><td>" + "</td><td>".join(E(str(x)) for x in r) + "</td></tr>" for r in C.table_rows(m))
+    gaps = C.gap_rows(m)
+    g = ("<ul class=\"ai-cov-gaps\">" + "".join(f"<li><b>{E(h)}</b> — {E(t)}</li>" for h, t in gaps) + "</ul>") if gaps else ""
+    return (f'<h3>{"Coverage" if en else "Lefedettség"} ({m.get("n_hosts", len(m["rows"]))} {"hosts" if en else "host"})</h3>'
+            f'<table class="ai-cov"><tr>{head}</tr>{body}</table>{g}')
+
+
 def _ai_html(ai: dict | None, lang: str, hosts: list[dict] | None = None) -> str:
     if not ai or not (ai.get("summary") or ai.get("conclusions")):
         return ""
@@ -125,6 +138,7 @@ def _ai_html(ai: dict | None, lang: str, hosts: list[dict] | None = None) -> str
                      + (f'<br><small>ref: {E(", ".join(map(str, f["evidence_ids"])))}</small>' if f.get("evidence_ids") else "")
                      + "</li>")
         h.append("</ul>")
+    h.append(_cov_html(ai.get("coverage"), en))
     ul = False
     for kind, text in _ai_blocks(ai.get("summary") or ""):
         if kind == "li" and not ul:
@@ -147,6 +161,12 @@ def _ai_md(ai: dict | None, hosts: list[dict] | None = None) -> list[str]:
         L += ["### Következtetések", ""]
         L += [f"- **[{f.get('severity')}]** `{_who(f, 'hu')}` — {f.get('title')}" for f in concl]
         L.append("")
+    m = ai.get("coverage")
+    if m and m.get("rows"):
+        from app.airecon import coverage as C
+        L += ["### Lefedettség", "", "| " + " | ".join(C.TABLE_HEAD) + " |", "|" + "---|" * len(C.TABLE_HEAD)]
+        L += ["| " + " | ".join(str(x) for x in r) + " |" for r in C.table_rows(m)] + [""]
+        L += [f"- `{h}` — {t}" for h, t in C.gap_rows(m)] + [""]
     if ai.get("summary"):
         L += [ln.replace("# ", "### ", 1) if ln.startswith("# ") or ln.startswith("## ") else ln
               for ln in ai["summary"].splitlines()]

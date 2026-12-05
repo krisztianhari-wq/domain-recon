@@ -52,6 +52,7 @@ L10N = {
            "s_find": "Fő megállapítások", "s_scan": "Szkenner-leletek (kritikus és magas)",
            "s_scan_note": "Verzió- és banner-alapú egyezés, nem kihasználás; az ügynök értékelése a megállapításoknál.",
            "s_sum": "Elemzés", "s_sum_note": "Az AI-ügynök összefoglalója (angol).",
+           "s_cov": "Lefedettség", "s_cov_note": "Host × ellenőrzés: kész / hiba / kihagyva szabály vagy keret miatt / nem értelmezett.",
            "s_diff": "Változás az előző futáshoz", "s_inv": "Leltár", "s_run": "Futás adatai",
            "new": "új host", "gone": "eltűnt", "changed": "változott", "notres": "nem szkennelve újra",
            "nochange": "Nincs változás az előző futáshoz képest.", "prev": "Előző futás",
@@ -68,6 +69,7 @@ L10N = {
            "s_find": "Key findings", "s_scan": "Scanner findings (critical and high)",
            "s_scan_note": "Version- and banner-based matches, not exploitation; the agent's rating is in the key findings.",
            "s_sum": "Assessment", "s_sum_note": "Summary written by the AI agent.",
+           "s_cov": "Coverage", "s_cov_note": "Host x check: done / error / skipped by rule or budget / not applicable.",
            "s_diff": "Changes since the previous run", "s_inv": "Inventory", "s_run": "Run details",
            "new": "new hosts", "gone": "gone", "changed": "changed", "notres": "not rescanned",
            "nochange": "No changes since the previous run.", "prev": "Previous run",
@@ -545,6 +547,21 @@ def build(scan: dict, hosts: list[dict], lang: str = "hu") -> bytes:
         n += 1
         story += [Spacer(1, 7 * mm), _Section(n, L["s_sum"], L["s_sum_note"])]
         story += _summary(ai["summary"], S)
+
+    cm = ai.get("coverage")
+    if cm and cm.get("rows"):
+        from app.airecon import coverage as C
+        n += 1
+        story += [Spacer(1, 7 * mm), _Section(n, L["s_cov"], f'{cm.get("n_hosts", len(cm["rows"]))} hosts · {L["s_cov_note"]}', keep=False)]
+        trows = [[Paragraph(E(x).upper(), S["th"]) for x in C.TABLE_HEAD]]
+        trows += [[Paragraph(E(_t(str(v))), S["mono"] if i == 0 else S["td"]) for i, v in enumerate(r)] for r in C.table_rows(cm)]
+        story.append(_grid(trows, [34 * mm] + [(W - 34 * mm) / 6] * 6))
+        gr = C.gap_rows(cm)
+        if gr:
+            story.append(Spacer(1, 3 * mm))
+            rows = [[Paragraph(E(L["c_host"]).upper(), S["th"]), Paragraph("GAPS", S["th"])]]
+            rows += [[Paragraph(E(_t(h)), S["mono"]), Paragraph(E(_t(t)), S["td"])] for h, t in gr]
+            story.append(_grid(rows, [60 * mm, W - 60 * mm]))
 
     diff = ai.get("diff")
     if diff is not None and ai.get("prev_run"):

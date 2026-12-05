@@ -409,3 +409,19 @@ body.ai a { color: var(--ai-accent); }
   .st { white-space: normal; border-radius: 12px; text-overflow: clip; }
   .st b, .st span { overflow-wrap: anywhere; }
 }
+
+/* lefedettségi mátrix */
+.cv-bars { display: grid; gap: 7px; margin-bottom: 10px; }
+.cv-row { display: grid; grid-template-columns: 110px 1fr 64px; gap: 10px; align-items: center; font: 500 12px var(--ai-mono); }
+.cv-l { color: var(--ai-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: color-mix(in srgb, var(--ai-line) 60%, transparent); }
+.cv-bar i { display: block; height: 100%; }
+.cv-n { text-align: right; color: var(--ai-muted); }
+.cv-done { background: #2fbf8a; } .cv-error { background: #ef4f5f; } .cv-skipped_rule { background: #8a7bff; }
+.cv-skipped_budget { background: #f0a43a; } .cv-pending { background: #5aa7ff; } .cv-not_run { background: #94a3b8; } .cv-n_a { background: color-mix(in srgb, var(--ai-line) 90%, transparent); }
+.cv-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 12px; font: 500 11px var(--ai-mono); color: var(--ai-muted); }
+.cv-key i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
+.cv-gaps { font: 500 12px var(--ai-mono); }
+.cv-gaps li { padding: 4px 0; }
+.cv-chip { display: inline-block; padding: 1px 7px; margin: 1px 3px 1px 0; border-radius: 9px; font-size: 11px; color: #fff; }
+@media (max-width: 560px) { .cv-row { grid-template-columns: 84px 1fr 52px; } }

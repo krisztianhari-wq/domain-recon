@@ -16,10 +16,12 @@ import json
 import os
 import time
 
+from app import enrich
+from app.airecon import coverage as cov
 from app.airecon import diff as rdiff
 from app.airecon import tools as rtools
 from app.airecon.anon import Anonymizer
-from app.airecon.scope import PASSIVE, normalize_target
+from app.airecon.scope import ACTIVE, PASSIVE, normalize_target
 from app.airecon.store import Store
 from app import ipgroup
 
@@ -32,6 +34,12 @@ MAX_REFUSALS = 3
 RESULT_CAP = 20000        # egy eszköz-eredmény max. karakterszáma az ügynök felé
 TOOL_TIMEOUT = 15 * 60    # egy eszközhívás felső időkorlátja (s); a hátralévő időkeret ennél kisebb lehet
 CVE_SWEEP_TIMEOUT = 5 * 60  # a záró CVE-söprés felső időkorlátja (s)
+# Determinisztikus alapkör (4. fázis): az LLM-től függetlenül lefut, a hatókör-kapun át. Az ideje a futás időkeretéből
+# foglalódik (BASELINE_TIME_FRAC), a költsége nulla modellhívás. A tesztek kikapcsolják (nincs hálózat).
+BASELINE = os.getenv("RECON_AI_BASELINE", "1") != "0"
+BASELINE_TIME_FRAC = 0.4        # az időkeret ennyi része jut legfeljebb az alapkörre
+BASELINE_MAX_HOSTS = int(os.getenv("RECON_AI_BASELINE_HOSTS", "100"))   # ennél több hostot az ügynök mélyít
+BASELINE_POSTURE_TIMEOUT = 60   # egy domain DNS/e-mail posture-ének határideje (s)
 CVE_SWEEP = os.getenv("RECON_AI_CVE_SWEEP", "1") != "0"   # a tesztek kikapcsolják (nincs hálózat)
 # a megszakított fázis állapotmezője a scan-rekordban
 _PHASE_STATUS = {"port_scan": "active_status", "cve_check": "cve_status", "exposed_tools": "svc_status"}
@@ -161,6 +169,12 @@ How you work
 - Large scopes: when the inventory has many alive hosts, split the work with delegate (e.g. one sub-agent per
   group of ~20-40 hosts, or one per independent lead) and request several in the same turn so they run in
   parallel. Merge their reports into your own conclusions. Sub-agents cannot delegate further.
+- Before you started, the harness already ran a deterministic baseline on the seeds (resolution, certificate-transparency
+  discovery, DNS / e-mail posture, lookalike domains, port + service scan of the in-scope hosts); its results are in the
+  inventory and summarized in the first message. Do not repeat it: deepen where it points (new hosts, odd ports, weak
+  posture, findings). coverage_matrix shows per host which checks are done, failed, skipped by rule or still pending:
+  check it before you finish and close the gaps that matter. scope_decision explains a host's scope decision and
+  provenance; tls_posture gives the measured TLS / SSH quantum resilience per host in a structured form.
 - A status line after each round tells you the budget and time left. When it asks you to wrap up, close open goals
   and call finish.
 """
@@ -168,7 +182,8 @@ How you work
 SUMMARY_PROMPT = """The run is over. Write the final report in English, in Markdown, for the owner's management and
 security team. Sections: Executive summary (3-5 sentences), Critical and high risks (each: what, where, why it
 matters, fix), Attack paths (if any), Recommended actions (prioritized), Coverage (what was mapped, what was not and
-why, e.g. budget, scope rules, refusals). Use only facts from this run's tool results; do not invent hosts,
+why, e.g. budget, scope rules, refusals; the harness appends the full host x check coverage table, so do not repeat it:
+explain only the gaps and their reasons). Use only facts from this run's tool results; do not invent hosts,
 versions or CVEs. Do not call any tool."""
 
 
@@ -198,6 +213,23 @@ def scanner_note(items: list[dict]) -> str:
             + json.dumps(items, ensure_ascii=False) + "\nEvery CRITICAL item above must appear in 'Critical and high "
             "risks': either rated critical, or with an explicit one-line reason why you rate it lower (e.g. version-only "
             "match, backport possible, not reachable). Do not leave any of them out silently.")
+
+
+def coverage_note(matrix: dict | None) -> str:
+    """Az összefoglaló kéréséhez: a mátrix összesítése (a teljes táblát a riport automatikusan mellé teszi)."""
+    if not matrix:
+        return ""
+    return ("\n\nCoverage matrix totals (host x check; the full table is appended to the report automatically, so only "
+            "explain the gaps in the Coverage section): " + " | ".join(cov.summary_lines(matrix)))
+
+
+def _posture_facts(p: dict) -> str:
+    """A DNS/e-mail posture néhány tényszerű mezője a kickoffhoz (a teljes adat a lefedettségi blobban)."""
+    dm = p.get("dmarc") or ""
+    pol = next((x.split("=")[1].strip() for x in dm.replace(" ", "").split(";") if x.startswith("p=")), "") if dm else ""
+    return (f"MX {len(p.get('mx') or [])}, SPF {'yes' if p.get('spf_ok') else 'NO'}, DMARC "
+            f"{('p=' + pol) if pol else ('yes' if p.get('dmarc_ok') else 'NO')}, CAA {'yes' if p.get('caa') else 'no'}, "
+            f"DNSSEC {'yes' if p.get('dnssec') else 'no'}, MTA-STS {'yes' if p.get('mta_sts') else 'no'}")
 
 
 def _touched(obj, out: set | None = None, limit: int = 5000) -> set[str]:
@@ -322,7 +354,13 @@ class Agent:
         return gid
 
     # ----------------------------- eszközök -----------------------------
-    async def _exec(self, name: str, args: dict) -> dict:
+    def _evidence(self, touched: set[str]) -> str:
+        ev_map = self.root.evidence
+        eid = f"E{len(ev_map) + 1}"
+        ev_map[eid] = touched
+        return eid
+
+    async def _exec(self, name: str, args: dict, cap: float | None = None) -> dict:
         args = self.anon.back_obj(args)          # helyőrzők → valódi értékek (anonimizált módban)
         gid = args.get("goal_id", args.get("parent_goal_id", 0))
         parent = self.goals.get(gid, {}).get("event")
@@ -366,7 +404,7 @@ class Agent:
                    if isinstance(args.get(k), list)]
         self._ev("tool_start", {"tool": name, "intent": args.get("intent"), "targets": targets[:12],
                                 "n_targets": len(targets)}, parent)
-        limit = min(TOOL_TIMEOUT, self.budget.seconds_left())
+        limit = min(TOOL_TIMEOUT, self.budget.seconds_left(), cap if cap is not None else TOOL_TIMEOUT)
         try:
             res = await asyncio.wait_for(rtools.run_tool(self.ctx, name, args), timeout=max(1.0, limit))
         except TimeoutError:
@@ -374,13 +412,12 @@ class Agent:
                 self.ctx.db.set_status(self.ctx.scan_id, "done", **{_PHASE_STATUS[name]: "canceled"})
             res = {"error": f"tool stopped after {limit / 60:.0f} min (time limit); results so far are in the "
                             "inventory. Narrow the request: fewer hosts or a smaller port profile."}
+            rtools.mark_failed(self.ctx, name, args, f"stopped after {limit / 60:.0f} min (time limit)")
         brief = {k: (len(v) if isinstance(v, list) else v) for k, v in res.items()
                  if k in ("error", "added", "new_hosts", "hosts", "skipped", "total", "prefix_total")}
         eid = None
         if "error" not in res:            # bizonyíték-azonosító: a leletek erre hivatkoznak (record_finding)
-            ev_map = self.root.evidence
-            eid = f"E{len(ev_map) + 1}"
-            ev_map[eid] = _touched(args) | _touched(res)
+            eid = self._evidence(_touched(args) | _touched(res))
             res = {**res, "evidence_id": eid}
         self._ev("tool_call", {"tool": name, "intent": args.get("intent"),
                                "input": {k: v for k, v in args.items() if k not in ("intent", "goal_id")},
@@ -530,6 +567,88 @@ class Agent:
         self.store.update_run(self.run_id, spent_usd=round(rb.spent, 4), tokens=rb.tokens)
         return resp
 
+    # ----------------------------- determinisztikus alapkör -----------------------------
+    async def _baseline(self) -> str:
+        """Az LLM-től független alapkör a seedekre (Codex 4/12): CT-felderítés, (ha kevés a találat) dns_probe, DNS/e-mail
+        posture, lookalike, majd a hatókörön belüli (active_allowed) élő hostokon port + szolgáltatás-szkennelés. Minden
+        lépés a meglévő eszközön / hatókör-kapun át megy (naplózva, bizonyíték-azonosítóval). Az idejét a keret elejéből
+        foglaljuk (BASELINE_TIME_FRAC): ami nem fér bele, az `skipped_budget`-ként kerül a lefedettségi mátrixba.
+        -> a kickoffhoz fűzött szöveg."""
+        t0, cap = time.time(), BASELINE_TIME_FRAC * self.budget.minutes * 60
+        left = lambda: min(cap - (time.time() - t0), self.budget.seconds_left())   # noqa: E731
+        sc, lines = self.ctx.scope, []
+        roots = sorted(sc.roots)
+        seed_hosts = [h for h in sc.seeds if normalize_target(h) and normalize_target(h)[0] == "host"]
+        before = len(self.ctx.db.hosts(self.ctx.scan_id))
+
+        async def tool(name: str, **args):
+            if left() < 5:
+                return None
+            return await self._exec(name, {"intent": "harness baseline (deterministic)", "goal_id": 0, **args}, cap=left())
+
+        # 1) CT + passzív források a seed-domainekre; kevés találatnál a gyakori nevek feloldása is
+        if seed_hosts:
+            r = await tool("discover_subdomains", domains=seed_hosts, from_host="")
+            lines.append(f"certificate-transparency discovery: {r.get('added', 0) if r and 'error' not in r else 'failed'} new hosts"
+                         + (f" (some sources failed)" if r and r.get("source_failures") else ""))
+            alive = sum(1 for h in self.ctx.db.hosts(self.ctx.scan_id) if h.get("alive"))
+            if alive <= 1:
+                r = await tool("dns_probe", domains=seed_hosts[:5], from_host="")
+                lines.append(f"dns_probe (few hosts found): {sum(x.get('added', 0) for x in (r or {}).get('results', []) if isinstance(x, dict))} new hosts")
+        # 2) DNS / e-mail posture (a meglévő enrich.domain_posture; DNS-lekérdezések)
+        for d in roots:
+            if left() < 5:
+                self.ctx.cov.mark(d, "posture", cov.SKIP_BUDGET, "baseline time share used up")
+                continue
+            try:
+                p = await asyncio.wait_for(enrich.domain_posture(d), timeout=max(1.0, min(BASELINE_POSTURE_TIMEOUT, left())))
+            except Exception as e:  # noqa: BLE001
+                self.ctx.cov.mark(d, "posture", cov.ERROR, f"{e.__class__.__name__}")
+                lines.append(f"DNS/e-mail posture {d}: failed ({e.__class__.__name__})")
+                continue
+            self.ctx.cov.set_domain(d, posture=p)
+            eid = self._evidence({d})
+            self._ev("tool_call", {"tool": "dns_posture", "intent": "harness baseline (deterministic)", "input": {"domain": d},
+                                   "result": {"facts": _posture_facts(p)}, "evidence_id": eid}, self.goals[0]["event"])
+            lines.append(f"DNS/e-mail posture {d} ({eid}): {_posture_facts(p)}")
+        # 3) lookalike domainek (csak DNS, passzív)
+        for d in roots:
+            r = await tool("lookalike_domains", domain=d)
+            if r and "error" not in r:
+                lines.append(f"lookalike domains of {d}: {r.get('registered_total', 0)} registered of {r.get('tried', 0)} tried")
+            elif r:
+                lines.append(f"lookalike domains of {d}: failed")
+        # 4) port + szolgáltatás-szkennelés a hatókörön belüli (active_allowed) élő hostokon
+        dec = await rtools.refresh_scope(self.ctx)
+        todo = sorted(h["host"] for h in self.ctx.db.hosts(self.ctx.scan_id)
+                      if h.get("alive") and dec.get(h["host"], ("", []))[0] == ACTIVE)
+        over, todo = todo[BASELINE_MAX_HOSTS:], todo[:BASELINE_MAX_HOSTS]
+        self.ctx.cov.mark_many(over, "portscan", cov.SKIP_BUDGET, f"baseline host cap ({BASELINE_MAX_HOSTS}); left to the agent")
+        done_hosts = 0
+        step = rtools.MAX_HOSTS_PER_CALL
+        for i in range(0, len(todo), step):
+            batch = todo[i:i + step]
+            if left() < 30:
+                for c in ("portscan", "fingerprint", "tls_pq", "cve", "exposed_tools"):
+                    self.ctx.cov.mark_many(todo[i:], c, cov.SKIP_BUDGET, "baseline time share used up")
+                lines.append(f"stopped: baseline time share used up, {len(todo) - i} hosts left to the agent")
+                break
+            await asyncio.gather(tool("port_scan", hosts=batch, profile="service"), tool("exposed_tools", hosts=batch))
+            done_hosts += len(batch)
+        if todo:
+            lines.append(f"port scan ('service' profile) + CVE + exposed-tool check: {done_hosts} of {len(todo)} in-scope alive hosts"
+                         + (f"; {len(over)} more over the baseline cap" if over else ""))
+        else:
+            lines.append("no in-scope alive host to scan yet")
+        self.ctx.cov.save()
+        added = len(self.ctx.db.hosts(self.ctx.scan_id)) - before
+        self._ev("note", {"text": f"Baseline done in {time.time() - t0:.0f}s: " + "; ".join(lines)}, self.goals[0]["event"])
+        self.log(f"baseline done ({time.time() - t0:.0f}s, +{added} hosts)")
+        m = self.ctx.cov.live(self.ctx.db.hosts(self.ctx.scan_id))
+        return ("\n\nThe harness already ran the deterministic baseline (you do not need to repeat it): " + "; ".join(lines)
+                + ". Coverage so far (host x check): " + " | ".join(cov.summary_lines(m)) + ". Deepen from here: new hosts, "
+                "non-web ports, findings, weak posture, hosts left by the baseline cap or time share (coverage_matrix).")
+
     # ----------------------------- fő ciklus -----------------------------
     async def _loop(self, messages: list) -> tuple[str, str]:
         """Az ügynök-ciklus (tervező és alagens is ezt futtatja). -> (állapot, ok)."""
@@ -621,13 +740,16 @@ class Agent:
         report = self.anon.back(self.finish_reason) if self.finish_reason else f"(no report: {reason})"
         return {"status": status, "report": report, "spent_usd": round(self.budget.spent, 4)}
 
-    async def run(self, kickoff: str) -> dict:
+    async def run(self, kickoff: str, baseline: bool = False) -> dict:
         self._goal("Map the external attack surface of the seeds", None)
-        messages: list = [{"role": "user", "content": self.anon.out(kickoff) + "\n\n" + self._status()}]
         try:
+            if baseline:
+                kickoff += await self._baseline()
+            messages: list = [{"role": "user", "content": self.anon.out(kickoff) + "\n\n" + self._status()}]
             status, reason = await self._loop(messages)
             await self._cve_sweep()
             await rtools.refresh_scope(self.ctx)                # a végső eredet/döntés a leltárba és a riportba
+            self.ctx.cov.freeze(reason)                         # a lefedettségi mátrix a futás végén befagy
             snap = rdiff.snapshot(self.ctx.db, self.ctx.scan_id)
             prev = self.store.previous_run(self.run_id)
             changes = rdiff.diff(prev["snapshot"], snap) if prev else None
@@ -677,6 +799,7 @@ class Agent:
                          "say nothing changed. Hosts in not_rescanned were not port-scanned in this run: list them as "
                          "not re-checked, not as changes: " + json.dumps(changes, ensure_ascii=False))
             extra += scanner_note(scanner_highlights(self.ctx.db, self.ctx.scan_id))
+            extra += coverage_note(self.ctx.cov.matrix)
             messages.append({"role": "user", "content": SUMMARY_PROMPT + "\n\n" + self.anon.out(extra)})
         resp = await self._call(messages, tool_choice={"type": "none"}, summary=True)
         if resp.stop_reason == "refusal":
