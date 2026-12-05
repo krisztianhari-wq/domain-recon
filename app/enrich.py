@@ -138,7 +138,7 @@ async def domain_posture(domain: str) -> dict:
         pass
     # domain-szintű metaadatok (security.txt, RDAP, CAA/DANE, SaaS-jelek) – külön kulcs: posture["meta"]; hibánál kimarad
     try:
-        out["meta"] = await domainmeta.analyze(domain, q, mx=mx, caa=caa)
+        out["meta"] = await domainmeta.analyze(domain, q, mx=mx, caa=caa, dnssec=out.get("dnssec"))
     except Exception:  # noqa: BLE001
         pass
     # egyszerű értékelés a UI-hoz

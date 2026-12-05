@@ -261,9 +261,184 @@ def registration_items(r: dict, now: datetime | None = None) -> list[dict]:
     return out
 
 
+# ---------------- CAA szemantika + DANE/TLSA ----------------
+# CAA-domain → a tanúsítványban látható kibocsátó-névrészek (kisbetűsen); ismeretlen CAA-domainről nem döntünk
+CA_NAMES = {
+    "letsencrypt.org": ("let's encrypt", "isrg"), "digicert.com": ("digicert", "geotrust", "thawte", "rapidssl", "symantec"),
+    "sectigo.com": ("sectigo", "comodo", "usertrust"), "comodoca.com": ("sectigo", "comodo", "usertrust"),
+    "pki.goog": ("google trust services", "gts"), "amazon.com": ("amazon",), "amazonaws.com": ("amazon",),
+    "amazontrust.com": ("amazon",), "awstrust.com": ("amazon",), "globalsign.com": ("globalsign",),
+    "godaddy.com": ("go daddy", "godaddy"), "ssl.com": ("ssl.com",), "zerossl.com": ("zerossl",),
+    "buypass.com": ("buypass",), "microsoft.com": ("microsoft",), "entrust.net": ("entrust",),
+    "certum.pl": ("certum", "unizeto"), "harica.gr": ("harica",), "actalis.it": ("actalis",),
+}
+
+
+def parse_caa(recs: list[str]) -> dict:
+    """A `tag érték` sorokból: issue / issuewild (CA-domainek, `;` = senki), iodef, ismeretlen tagek."""
+    out = {"issue": [], "issuewild": [], "iodef": [], "other": []}
+    for r in recs or []:
+        tag, _, val = r.partition(" ")
+        tag, val = tag.lower(), val.strip().strip('"')
+        if tag in ("issue", "issuewild"):
+            out[tag].append(val.split(";", 1)[0].strip().lower())   # a paraméterek (accounturi=…) nem kellenek
+        elif tag == "iodef":
+            out["iodef"].append(val)
+        else:
+            out["other"].append(tag)
+    return out
+
+
+def issuer_matches(caa_domains: list[str], issuer: str) -> bool | None:
+    """True/False, ha minden listázott CA-domain ismert; None, ha nem eldönthető."""
+    iss = issuer.lower()
+    known = [d for d in caa_domains if d]
+    if not known:
+        return False
+    unknown = False
+    for d in known:
+        names = CA_NAMES.get(d)
+        if names is None:
+            unknown = True
+        elif any(n in iss for n in names):
+            return True
+    return None if unknown else False
+
+
+def caa_items(c: dict | None, issuer: str | None) -> list[dict]:
+    A = "caa"
+    if not c or not (c["issue"] or c["issuewild"] or c["iodef"]):
+        return [_it(A, "warn", "Nincs CAA-rekord: bármely CA kiadhat tanúsítványt a domainre.",
+                    "No CAA record: any CA may issue certificates for the domain.")]
+    out = []
+    allowed = sorted({d for d in c["issue"] if d})
+    if not c["issue"]:
+        out.append(_it(A, "info", "Nincs `issue` tag: a tanúsítvány-kibocsátást a CAA nem korlátozza (csak issuewild/iodef van).",
+                       "No `issue` tag: CAA does not restrict certificate issuance (only issuewild/iodef present)."))
+    elif not allowed:
+        out.append(_it(A, "info", "Az `issue` tilt minden CA-t (`;`): a domainre nem adható ki tanúsítvány.",
+                       "`issue` forbids every CA (`;`): no certificate may be issued for the domain."))
+    else:
+        out.append(_it(A, "ok", "Kibocsátásra jogosult CA-k (issue): " + ", ".join(allowed) + ".",
+                       "CAs allowed to issue (issue): " + ", ".join(allowed) + "."))
+    wild = sorted({d for d in c["issuewild"] if d})
+    if c["issuewild"]:
+        if not wild:
+            out.append(_it(A, "info", "Az `issuewild` tilt minden CA-t: wildcard tanúsítvány nem adható ki.",
+                           "`issuewild` forbids every CA: no wildcard certificate may be issued."))
+        else:
+            out.append(_it(A, "info", "Wildcardra jogosult CA-k (issuewild): " + ", ".join(wild) + ".",
+                           "CAs allowed for wildcards (issuewild): " + ", ".join(wild) + "."))
+    if c["iodef"]:
+        bad = [x for x in c["iodef"] if not re.match(r"^(mailto:[^@\s]+@\S+|https?://\S+)$", x, re.I)]
+        out.append(_it(A, "warn" if bad else "ok", "Az `iodef` " + ("formátuma hibás." if bad else "megadva (jelentési cím)."),
+                       "`iodef` " + ("is malformed." if bad else "present (reporting address).")))
+    else:
+        out.append(_it(A, "info", "Nincs `iodef`: a CA-nak nincs hova jelentenie jogosulatlan kérést.",
+                       "No `iodef`: no address for CAs to report unauthorized requests."))
+    if issuer:
+        m = issuer_matches(allowed, issuer) if c["issue"] else None
+        if not c["issue"] or (not allowed):
+            pass
+        elif m is True:
+            out.append(_it(A, "ok", f"A weboldal tanúsítványának kibocsátója ({issuer}) szerepel a CAA-ban.",
+                           f"The site certificate issuer ({issuer}) is allowed by CAA."))
+        elif m is False:
+            out.append(_it(A, "warn", f"A weboldal tanúsítványának kibocsátója ({issuer}) NEM szerepel a CAA-ban (a CAA a kibocsátáskor számít; ellenőrizendő).",
+                           f"The site certificate issuer ({issuer}) is NOT in CAA (CAA applies at issuance; verify)."))
+        else:
+            out.append(_it(A, "info", f"A weboldal kibocsátója: {issuer}; a CAA ismeretlen CA-domaint is tartalmaz, ezért nem dönthető el az egyezés.",
+                           f"Site certificate issuer: {issuer}; CAA lists a CA domain we cannot map, so the match is undecidable."))
+    return out
+
+
+def cert_issuer_from_der(der: bytes) -> str | None:
+    """A tanúsítvány kibocsátójának O (vagy CN) értéke, stdlib DER-értelmezéssel."""
+    from . import pqscan
+    try:
+        _, o, ln = pqscan._tlv(der, 0)
+        tbs = pqscan._children(der[o:o + ln])[0][1]
+        elems = pqscan._children(tbs)
+        i = 1 if elems and elems[0][0] == 0xA0 else 0
+        vals = {}
+        for _t, rdn in pqscan._children(elems[i + 2][1]):            # serial, sigalg, ISSUER
+            for _t2, atv in pqscan._children(rdn):
+                ch = pqscan._children(atv)
+                vals[pqscan._oid(ch[0][1])] = ch[1][1].decode("utf-8", "replace")
+        return vals.get("2.5.4.10") or vals.get("2.5.4.3")
+    except (IndexError, ValueError):
+        return None
+
+
+def _issuer_sync(host: str) -> str | None:
+    import socket
+    import ssl
+    from .engine import scannable
+    try:
+        ip = next(a[4][0] for a in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM) if scannable(a[4][0], False))
+    except (OSError, StopIteration):
+        return None
+    ctx = ssl.create_default_context()
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    try:
+        with socket.create_connection((ip, 443), timeout=6) as s, ctx.wrap_socket(s, server_hostname=host) as t:
+            der = t.getpeercert(binary_form=True)
+    except (OSError, ssl.SSLError):
+        return None
+    return cert_issuer_from_der(der) if der else None
+
+
+async def site_issuer(domain: str) -> str | None:
+    """A weboldal tényleges kibocsátója: egyetlen TLS-kapcsolat az apexre (tartalék: www). Hibánál None."""
+    import os
+    if os.getenv("RECON_DOMAINMETA_NET") == "0":
+        return None
+    for h in (domain, f"www.{domain}"):
+        iss = await asyncio.to_thread(_issuer_sync, h)
+        if iss:
+            return iss
+    return None
+
+
+# DANE (RFC 7672): az SMTP-hez a 2 (DANE-TA) és 3 (DANE-EE) használat ajánlott
+_TLSA_LEN = {1: 64, 2: 128}
+MAX_DANE_MX = 5
+
+
+def dane_items(res: dict[str, list[str]], has_mx: bool, dnssec: bool | None, domain: str) -> list[dict]:
+    """res: MX-host → TLSA-rekordok (`u s m hex`)."""
+    from . import psl
+    A = "dane"
+    if not has_mx:
+        return []
+    have = {h: r for h, r in res.items() if r}
+    if not have:
+        return [_it(A, "info", "Nincs DANE/TLSA az MX-hostokon (_25._tcp): a bejövő levelek TLS-e nem kötött tanúsítványhoz.",
+                    "No DANE/TLSA on the MX hosts (_25._tcp): inbound mail TLS is not pinned to a certificate.")]
+    out = []
+    for h, recs in have.items():
+        out.append(_it(A, "ok", f"{h}: TLSA-rekord van ({len(recs)} db).", f"{h}: TLSA record present ({len(recs)})."))
+        for r in recs:
+            p = r.split()
+            if len(p) < 4 or not all(x.isdigit() for x in p[:3]):
+                out.append(_it(A, "warn", f"{h}: értelmezhetetlen TLSA-rekord.", f"{h}: unparseable TLSA record."))
+                continue
+            u, sel, m = int(p[0]), int(p[1]), int(p[2])
+            if u in (0, 1):
+                out.append(_it(A, "warn", f"{h}: TLSA-használat {u} (PKIX); SMTP-hez a 2 vagy 3 ajánlott (RFC 7672).",
+                               f"{h}: TLSA usage {u} (PKIX); RFC 7672 recommends 2 or 3 for SMTP."))
+            if sel not in (0, 1) or m not in (0, 1, 2) or (m in _TLSA_LEN and len(p[3]) != _TLSA_LEN[m]):
+                out.append(_it(A, "warn", f"{h}: a TLSA selector/matching type vagy a hash hossza hibás.",
+                               f"{h}: TLSA selector/matching type or hash length is invalid."))
+        if dnssec is False and psl.registrable(h) == psl.registrable(domain):
+            out.append(_it(A, "warn", f"{h}: a TLSA DNSSEC nélkül nem hitelesíthető (a domainnek nincs DS-rekordja).",
+                           f"{h}: TLSA cannot be authenticated without DNSSEC (the domain has no DS record)."))
+    return out
+
+
 # ---------------- összefogás ----------------
 async def analyze(domain: str, q, *, mx: list[str] | None = None, caa: list[str] | None = None, fetch=None,
-                  rdap_fetch=None, **_) -> dict:
+                  rdap_fetch=None, dnssec: bool | None = None, issuer: str | None = None, **_) -> dict:
     items: list[dict] = []
     out: dict = {"v": 1}
     try:
@@ -276,6 +451,23 @@ async def analyze(domain: str, q, *, mx: list[str] | None = None, caa: list[str]
         r = await rdap(domain, rdap_fetch)
         items += registration_items(r)
         out["registration"] = r
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        c = parse_caa(caa or []) if caa else None
+        iss = issuer if issuer is not None else (await site_issuer(domain) if c and c["issue"] else None)
+        items += caa_items(c, iss)
+        out["caa"] = {**(c or {}), "site_issuer": iss}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        hosts = [h.split()[-1].rstrip(".").lower() for h in (mx or []) if h.split()[-1] not in ("", ".")][:MAX_DANE_MX]
+
+        async def tl(h):
+            return h, (await q(f"_25._tcp.{h}", "TLSA")) if q else []
+        res = dict(await asyncio.gather(*(tl(h) for h in hosts))) if hosts else {}
+        items += dane_items(res, bool(hosts), dnssec, domain)
+        out["dane"] = {h: r for h, r in res.items()}
     except Exception:  # noqa: BLE001
         pass
     out["items"] = items
@@ -300,4 +492,4 @@ async def run(domain: str) -> dict:
     async def q(name, qt):
         return (await nc.dns_query(name, qt))[1]
     mx, caa = await asyncio.gather(q(domain, "MX"), q(domain, "CAA"))
-    return await analyze(domain, q, mx=mx, caa=caa)
+    return await analyze(domain, q, mx=mx, caa=caa, dnssec=bool(await q(domain, "DS")))

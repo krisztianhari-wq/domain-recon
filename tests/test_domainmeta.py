@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime, timezone
 
 from app import domainmeta as dm, report
+from tests.test_mailposture import _tlv
 
 NOW = datetime(2026, 12, 6, tzinfo=timezone.utc)
 GOOD = ("Contact: mailto:security@example.org\nExpires: 2027-06-01T00:00:00Z\nPolicy: https://example.org/policy\n"
@@ -113,6 +114,59 @@ class RdapTest(unittest.TestCase):
         self.assertEqual(levels(it), ["info"])
         self.assertIn("not an error", it[0]["en"])
         self.assertEqual(self.lookup(200, "<html>")["error"], "invalid JSON")
+
+
+def fake_cert(org):
+    def atv(oid, val):
+        return _tlv(0x31, _tlv(0x30, _tlv(0x06, oid) + _tlv(0x0C, val.encode())))
+    issuer = _tlv(0x30, atv(bytes.fromhex("550406"), "US") + atv(bytes.fromhex("55040a"), org) + atv(bytes.fromhex("550403"), "R3"))
+    tbs = _tlv(0x30, _tlv(0xA0, _tlv(0x02, b"\x02")) + _tlv(0x02, b"\x01") + _tlv(0x30, _tlv(0x06, b"\x2a")) + issuer + _tlv(0x30, b""))
+    return _tlv(0x30, tbs + _tlv(0x30, _tlv(0x06, b"\x2a")) + _tlv(0x03, b"\x00"))
+
+
+class CaaDaneTest(unittest.TestCase):
+    def test_parse_caa(self):
+        c = dm.parse_caa(["issue letsencrypt.org; validationmethods=dns-01", "issuewild ;", "iodef mailto:sec@example.org", "issue digicert.com"])
+        self.assertEqual(c["issue"], ["letsencrypt.org", "digicert.com"])
+        self.assertEqual(c["issuewild"], [""])
+        it = dm.caa_items(c, None)
+        self.assertTrue(any("forbids" in i["en"] for i in it))
+        self.assertTrue(any(i["id"] == "caa" and i["level"] == "ok" and "iodef" in i["en"] for i in it))
+
+    def test_no_caa(self):
+        self.assertEqual(levels(dm.caa_items(None, None)), ["warn"])
+
+    def test_issuer_match(self):
+        c = dm.parse_caa(["issue letsencrypt.org"])
+        self.assertTrue(any(i["level"] == "ok" and "allowed by CAA" in i["en"] for i in dm.caa_items(c, "Let's Encrypt")))
+        self.assertTrue(any(i["level"] == "warn" and "NOT" in i["en"] for i in dm.caa_items(c, "DigiCert Inc")))
+        c2 = dm.parse_caa(["issue ca.example.net"])
+        self.assertTrue(any("undecidable" in i["en"] for i in dm.caa_items(c2, "Whoever")))
+
+    def test_cert_issuer_der(self):
+        self.assertEqual(dm.cert_issuer_from_der(fake_cert("Let's Encrypt")), "Let's Encrypt")
+        self.assertIsNone(dm.cert_issuer_from_der(b"\x30\x03\x01"))
+
+    def test_dane(self):
+        h = "a" * 64
+        it = dm.dane_items({"mx.example.org": [f"3 1 1 {h}"], "mx2.example.org": []}, True, True, "example.org")
+        self.assertEqual(levels(it), ["ok"])
+        it = dm.dane_items({"mx.example.org": [f"1 1 1 {h}", "3 1 1 abcd"]}, True, False, "example.org")
+        self.assertEqual(levels(it).count("warn"), 3)
+        self.assertEqual(levels(dm.dane_items({"mx.example.org": []}, True, None, "example.org")), ["info"])
+        self.assertEqual(dm.dane_items({}, False, None, "example.org"), [])
+
+    def test_analyze_dns(self):
+        h = "b" * 64
+        recs = {("_25._tcp.mx.example.org", "TLSA"): [f"3 1 1 {h}"]}
+
+        async def q(name, qt):
+            return recs.get((name, qt), [])
+        m = asyncio.run(dm.analyze("example.org", q, mx=["10 mx.example.org."], caa=["issue letsencrypt.org"],
+                                   dnssec=True, issuer="Let's Encrypt", fetch=fetcher({}), rdap_fetch=fetcher({})))
+        self.assertEqual(m["dane"]["mx.example.org"], [f"3 1 1 {h}"])
+        self.assertEqual(m["caa"]["site_issuer"], "Let's Encrypt")
+        self.assertIn("caa", {i["id"] for i in m["items"]})
 
 
 if __name__ == "__main__":
