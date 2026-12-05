@@ -23,6 +23,8 @@ h3{font-size:15px;margin:0 0 6px}
 .s span{font-size:22px;font-weight:700}
 ul.post{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:6px 22px}
 ul.post li{font-size:13px}
+ul.mailpost{list-style:none;padding:0}ul.mailpost li{font-size:12.5px;margin:3px 0}
+ul.mailpost .lv-ok b,.lv-ok b{color:var(--good)}ul.mailpost li.lv-warn b{color:#a06a00}ul.mailpost li.lv-bad b{color:#b3261e}
 .ok{color:var(--good);font-weight:600}.no{color:var(--warn);font-weight:600}
 .host{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--muted);
   border-radius:8px;padding:12px 16px;margin:10px 0;page-break-inside:avoid}

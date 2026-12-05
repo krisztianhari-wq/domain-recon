@@ -250,6 +250,7 @@ def build_json(scan: dict, hosts: list[dict]) -> dict:
                        "open_ports": scan.get("n_ports", 0)},
         },
         "dns_posture": scan.get("posture"),
+        "dns_posture_assessment": [{"area": a, "level": lv, "text": tx} for a, lv, tx in _mail_lines(scan.get("posture") or {}, "en")],
         "wildcard_ips": scan.get("wildcard") or [],
         "seo": scan.get("seo"),
         **({"ai_recon": scan["ai"]} if scan.get("ai") else {}),
@@ -492,6 +493,20 @@ def _pq_summary_txt(hosts: list[dict], lang: str = "hu") -> str:
     return txt
 
 
+_AREA_LBL = {"spf": "SPF", "dmarc": "DMARC", "dkim": "DKIM", "mta_sts": "MTA-STS", "tls_rpt": "TLS-RPT", "dnssec": "DNSSEC"}
+_LVL_MARK = {"ok": "✓", "warn": "⚠", "bad": "✗", "info": "ℹ"}
+
+
+def _mail_lines(p: dict, lang: str = "hu") -> list[tuple[str, str, str]]:
+    """(terület, szint, szöveg) – az e-mail/DNS posture tartalmi értékelése; régi scanre a tárolt szövegekből."""
+    from . import mailposture
+    out = []
+    for area, v in mailposture.view(p).items():
+        for i in v["items"]:
+            out.append((_AREA_LBL[area], i["level"], i["en"] if lang == "en" else i["hu"]))
+    return out
+
+
 def _dnssec_txt(p: dict, lang: str = "hu") -> str:
     """„✓ van — KSK ECDSAP256SHA256, ZSK RSASHA256 1024 ⚠ gyenge” – a DNSSEC-algoritmusokkal."""
     en = lang == "en"
@@ -662,6 +677,11 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
     L.append(f"- **NS:** " + (", ".join(p["ns"]) if p.get("ns") else "—"))
     L.append(f"- **MTA-STS:** {ok(p.get('mta_sts'))} · **TLS-RPT:** {ok(p.get('tls_rpt'))} · **BIMI:** {ok(p.get('bimi'))}")
     L.append(f"- **DNSSEC:** {_dnssec_txt(p, 'hu')}")
+    ml = _mail_lines(p, "hu")
+    if ml:
+        L.append("")
+        L.append("### E-mail és DNS: tartalmi értékelés")
+        L += [f"- {_LVL_MARK[lv]} **{a}:** {tx}" for a, lv, tx in ml]
     ext_l = _ext_lines(scan, "hu")
     if ext_l:
         L.append("")
@@ -1064,6 +1084,11 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
                    f'<li>NS: {E(", ".join(p.get("ns") or [])) or "—"}</li>'
                    f'<li>MTA-STS: {ok(p.get("mta_sts"))}</li><li>TLS-RPT: {ok(p.get("tls_rpt"))}</li>'
                    f'<li>BIMI: {ok(p.get("bimi"))}</li><li>DNSSEC: {E(_dnssec_txt(p, lang))}</li></ul>')
+        ml = _mail_lines(p, lang)
+        if ml:
+            posture += (f'<h3>{"E-mail and DNS: policy assessment" if lang == "en" else "E-mail és DNS: tartalmi értékelés"}</h3>'
+                        '<ul class="mailpost">' + "".join(
+                            f'<li class="lv-{lv}"><b>{_LVL_MARK[lv]} {E(a)}</b> {E(tx)}</li>' for a, lv, tx in ml) + '</ul>')
         ext_l = _ext_lines(scan, lang)
         if ext_l:
             posture += (f'<h2>{"Extended discovery" if lang == "en" else "Bővített felderítés"}</h2><ul class="post">'
@@ -1249,6 +1274,12 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
                          (("Lookalike domains" if lang == "en" else "Megtévesztő domainek"),
                           ", ".join(x["domain"] for x in _lk_rows(scan)[:40]) or "—")):
             story.append(Paragraph(f'<b>{E(lab)}:</b> {E(val)}', S["n"]))
+        ml = _mail_lines(p, lang)
+        if ml:
+            story.append(Paragraph(E("E-mail and DNS: policy assessment" if lang == "en" else "E-mail és DNS: tartalmi értékelés"), S["h2"]))
+            tag = {"ok": "OK", "warn": "WARN" if lang == "en" else "FIGY", "bad": "ERR" if lang == "en" else "HIBA", "info": "INFO"}
+            for a, lv, tx in ml:
+                story.append(Paragraph(f"<b>{E(a)}</b> [{tag[lv]}] {E(tx)}", S["n"]))
         if scan.get("wildcard"):
             story.append(Paragraph(f'<b>{t["wildcard"]}:</b> {E(", ".join(scan["wildcard"]))}', S["n"]))
     sv = _seo_view(scan.get("seo"), lang) if focus == "full" else None

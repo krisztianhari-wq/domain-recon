@@ -12,6 +12,7 @@ import random
 import re
 import string
 
+from . import mailposture
 from . import netchecks as nc
 
 # ---------------- ASN / ország (Team Cymru, DNS-en) ----------------
@@ -51,7 +52,8 @@ async def reverse_dns(ip: str) -> str | None:
 
 
 # ---------------- Domain-posture (apex) ----------------
-DKIM_SELECTORS = ["default", "google", "selector1", "selector2", "k1", "dkim", "mail", "s1", "s2"]
+DKIM_SELECTORS = ["default", "google", "selector1", "selector2", "k1", "k2", "k3", "dkim", "mail", "s1", "s2", "smtp",
+                  "mandrill", "zoho", "protonmail", "protonmail2", "protonmail3", "fm1", "fm2", "fm3", "mxvault"]
 
 
 # DNSSEC-algoritmusok (IANA; ajánlás: RFC 8624). PQ-algoritmus még nincs szabványosítva → a legjobb is „classical”.
@@ -110,11 +112,12 @@ async def domain_posture(domain: str) -> dict:
     dm = [t for t in dmarc if t.lower().startswith("v=dmarc1")]
     out["dmarc"] = dm[0] if dm else None
     # DKIM: néhány gyakori selector best-effort
-    found = []
+    found = {}
     async def dk(sel):
         _, recs = await nc.dns_query(f"{sel}._domainkey.{domain}", "TXT")
-        if any("dkim1" in r.lower() or "p=" in r for r in recs):
-            found.append(sel)
+        keyrec = next((r for r in recs if "dkim1" in r.lower() or "p=" in r), None)
+        if keyrec:
+            found[sel] = keyrec
     await asyncio.gather(*(dk(s) for s in DKIM_SELECTORS))
     out["dkim"] = sorted(found)
     # levéltovábbítás védelme és DNSSEC (csak DNS; a MTA-STS policy-fájlt nem kérjük le)
@@ -123,6 +126,16 @@ async def domain_posture(domain: str) -> dict:
     out["bimi"] = next((t for t in bimi if t.lower().startswith("v=bimi1")), None)
     out["dnssec"] = bool(ds)
     out.update(dnssec_crypto(ds, dnskey))
+    out["dnskey_present"] = any(len(r.split()) >= 3 and r.split()[0].isdigit() and int(r.split()[0]) & 0x0100 for r in dnskey)
+    # tartalmi elemzés (SPF-lánc, DMARC, DKIM-kulcs, MTA-STS policy, TLS-RPT, DNSSEC-lánc); hibánál a régi mezők megmaradnak
+    try:
+        async def qq(name, qt):
+            return await q(name, qt)
+        out["mail"] = await mailposture.analyze(
+            domain, qq, mx=mx, spf_recs=spf, dmarc_recs=dm, sts_recs=sts, tlsrpt_recs=tlsrpt, dkim_keys=found,
+            dkim_tried=len(DKIM_SELECTORS), ds=ds, dnskey=dnskey, crypto=out)
+    except Exception:  # noqa: BLE001
+        pass
     # egyszerű értékelés a UI-hoz
     out["spf_ok"] = bool(out["spf"])
     out["dmarc_ok"] = bool(out["dmarc"])

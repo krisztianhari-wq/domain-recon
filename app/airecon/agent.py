@@ -139,6 +139,9 @@ How you work
   subscriber_names_skipped. Those are customer lines, not the organization's infrastructure: never add or scan them.
 - If a seed does not resolve or discovery finds little (e.g. only a wildcard certificate), try dns_probe on the
   seed domain before concluding there is nothing to map.
+- dns_email_posture returns the interpreted mail/DNS policy of a domain (SPF lookup limit, DMARC enforcement, DKIM key
+  size, MTA-STS policy, DNSSEC chain). Run it once per organization domain; report its warn/bad items as findings, and
+  never treat "no DKIM selector found" as a missing DKIM.
 - CVE findings carry kev=true when CISA lists them as known exploited and an EPSS score (exploitation probability):
   rank risks with them. IP records may include passive Shodan InternetDB data (idb: ports, CPEs, CVEs) – treat it as
   third-party, possibly stale data and confirm with your own checks. Hosts with the same favicon hash likely run the

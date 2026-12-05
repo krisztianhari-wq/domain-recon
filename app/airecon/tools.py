@@ -82,6 +82,13 @@ TOOLS = [
                     "with DNS only. These domains belong to third parties: report them as brand / phishing risk, never "
                     "scan or add them to the inventory.",
      "input_schema": _schema({"domain": {"type": "string"}})},
+    {"name": "dns_email_posture",
+     "description": "Interpreted e-mail and DNS policy of a domain, not yes/no flags: SPF (record count, include/redirect "
+                    "chain with the 10-lookup limit, all qualifier), DMARC (p/sp/pct, enforcement state, report "
+                    "addresses and external authorization), DKIM key type/size for guessable selectors (absence is not "
+                    "proof), MTA-STS policy file (mode, mx coverage, max_age), TLS-RPT addresses and DNSSEC chain "
+                    "consistency (DS without DNSKEY etc.). DNS plus one policy-file GET; sends no mail.",
+     "input_schema": _schema({"domain": {"type": "string"}})},
     {"name": "cloud_buckets",
      "description": "Check public cloud storage names derived from the organization (AWS S3, Google Cloud Storage, Azure Blob): "
                     "exists / private / publicly listable. The seed domain's name is always used; add other names such as the "
@@ -331,6 +338,23 @@ async def _dns_probe(ctx, a):
     return {"results": out, "depth": depth}
 
 
+async def _email_posture(ctx, a):
+    n = normalize_target(a["domain"])
+    if not n or n[0] != "host":
+        return {"error": "invalid domain"}
+    if registrable(n[1]) not in ctx.scope.roots:
+        return {"error": "domain is not under a seed domain's registered domain (scope)"}
+    from .. import enrich
+    p = await enrich.domain_posture(n[1])
+    m = p.get("mail")
+    if not m:
+        return {"error": "posture analysis failed"}
+    items = [{"area": i["id"], "level": i["level"], "finding": i["en"]} for i in m["items"]]
+    return {"domain": n[1], "mx": p.get("mx", [])[:10], "findings": items, "spf": m["spf"], "dmarc": m["dmarc"],
+            "dkim": m["dkim"], "mta_sts": m["mta_sts"], "tls_rpt": m["tls_rpt"],
+            "note": "DKIM selectors are guessed from a short list: no selector found does not mean DKIM is absent."}
+
+
 async def _lookalike(ctx, a):
     n = normalize_target(a["domain"])
     if not n or n[0] != "host":
@@ -454,7 +478,7 @@ async def _disco(ctx, a):
 
 
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
-             "dns_probe": _dns_probe, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
+             "dns_probe": _dns_probe, "dns_email_posture": _email_posture, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
              "cloud_buckets": lambda c, a: _ext(c, "cloud", a), "code_search": lambda c, a: _ext(c, "code", a),
              "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
              "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco}

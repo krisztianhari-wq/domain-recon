@@ -624,6 +624,47 @@ function dnssecVal(p) {
   return items.length ? esc(items.join(", ")) : "";
 }
 
+// E-mail/DNS tartalmi értékelés: területenként összecsukható, a legrosszabb szint a jelvényben (régi scannél a tárolt szövegekből)
+const MP_AREAS = ["spf", "dmarc", "dkim", "mta_sts", "tls_rpt", "dnssec"];
+function mailItems(p) {
+  const m = p.mail && p.mail.items;
+  if (m) return m;
+  const out = [];
+  const add = (id, level, hu, en) => out.push({id, level, hu, en});
+  if (!p.spf) add("spf", "bad", "Nincs SPF-rekord.", "No SPF record.");
+  else if (/\+all\b/i.test(p.spf)) add("spf", "bad", "Az SPF vége +all.", "SPF ends in +all.");
+  else if (/\?all\b/i.test(p.spf)) add("spf", "warn", "Az SPF vége ?all.", "SPF ends in ?all.");
+  else add("spf", "info", "SPF van (a lánc-ellenőrzéshez újraszkennelés kell).", "SPF present (rescan for the chain check).");
+  const dm = /(?:^|;)\s*p=(\w+)/i.exec(p.dmarc || "");
+  if (!p.dmarc) add("dmarc", "bad", "Nincs DMARC-rekord.", "No DMARC record.");
+  else if (!dm) add("dmarc", "bad", "Nincs érvényes p=.", "No valid p=.");
+  else if (dm[1].toLowerCase() === "none") add("dmarc", "warn", "DMARC p=none: csak monitoroz.", "DMARC p=none: monitoring only.");
+  else add("dmarc", "ok", "DMARC kikényszerítve (p=" + dm[1] + ").", "DMARC enforced (p=" + dm[1] + ").");
+  add("dkim", "info", (p.dkim || []).length ? "Selector(ek): " + p.dkim.join(", ") : "Nem találtunk selectort a kitalálható nevek között (ez nem bizonyíték).",
+      (p.dkim || []).length ? "Selector(s): " + p.dkim.join(", ") : "No selector among guessable names (not proof of absence).");
+  add("mta_sts", p.mta_sts ? "info" : "warn", p.mta_sts ? "MTA-STS TXT van (a policy-hoz újraszkennelés kell)." : "Nincs MTA-STS.",
+      p.mta_sts ? "MTA-STS TXT present (rescan for the policy)." : "No MTA-STS.");
+  add("tls_rpt", p.tls_rpt ? "info" : "info", p.tls_rpt ? "TLS-RPT van." : "Nincs TLS-RPT.", p.tls_rpt ? "TLS-RPT present." : "No TLS-RPT.");
+  add("dnssec", "info", p.dnssec ? "DS van a szülőzónában." : "Nincs DNSSEC.", p.dnssec ? "DS in the parent zone." : "No DNSSEC.");
+  return out;
+}
+function renderMailPosture(p) {
+  const items = mailItems(p), box = $("#mailpost");
+  const rank = {ok: 0, info: 1, warn: 2, bad: 3};
+  const mark = {ok: "✓", warn: "⚠", bad: "✗", info: "ℹ"};
+  const lbl = {ok: t("mp_ok"), info: "info", warn: t("mp_warn"), bad: t("mp_bad")};
+  const html = MP_AREAS.map(a => {
+    const its = items.filter(i => i.id === a);
+    if (!its.length) return "";
+    const w = its.reduce((x, i) => rank[i.level] > rank[x] ? i.level : x, "ok");
+    const open = w === "warn" || w === "bad" ? " open" : "";
+    return `<details class="mp-area"${open}><summary>${t("p_" + a)} <span class="mp-chip ${w}">${mark[w]} ${lbl[w]}</span></summary><ul>` +
+      its.map(i => `<li class="${i.level}">${mark[i.level]} ${esc(LANG === "en" ? i.en : i.hu)}</li>`).join("") + `</ul></details>`;
+  }).join("");
+  box.innerHTML = html ? `<h3>${t("mp_title")}</h3>` + html : "";
+  box.classList.toggle("hide", !html);
+}
+
 function renderPosture(s) {
   const p = s.posture;
   if (!p) { $("#posture").classList.add("hide"); return; }
@@ -638,6 +679,7 @@ function renderPosture(s) {
     postCell("dnssec", !!p.dnssec, dnssecVal(p)),
   ].join("");
   $("#postgrid").innerHTML = cells;
+  renderMailPosture(p);
   const wc = s.wildcard || [];
   const note = $("#wildcardnote");
   note.textContent = wc.length ? t("wildcard_warn", wc.join(", ")) : "";
