@@ -190,6 +190,10 @@ TOOLS = [
      "description": "Measured quantum resilience and certificate quality per host, structured from the port scan: per "
                     "measured port the protocol (tls / starttls / ssh), verdict (hybrid, pq_supported, classical, "
                     "classical_negotiated, unknown), key exchange, auth (weak = RSA<2048 or MD5/SHA-1) and advice codes. "
+                    "Also per port under `tls`: accepted legacy protocols (TLS 1.0/1.1/SSLv3), max version, weak ciphers, forward "
+                    "secrecy, certificate (chain valid per system trust store, hostname match, days left, self-signed, "
+                    "key/signature, sha256 fingerprint and how many hosts share it), HSTS (max-age/includeSubDomains/"
+                    "preload) and OCSP stapling (null = not observable, e.g. TLS 1.3-only). "
                     "Hosts without a measurement say why (not scanned, CDN policy, no TLS/SSH service).",
      "input_schema": _schema({"hosts": _HOSTS})},
 ]
@@ -709,6 +713,14 @@ def _pq_ports(h: dict) -> list[dict]:
     return out
 
 
+def _tls_attach(row: dict, h: dict) -> None:
+    """6b: a mért TLS-posture (protokollok, cipherek, tanúsítvány, HSTS, OCSP, újrahasznosítás) a sorhoz."""
+    from .. import tlsposture
+    tl = tlsposture.tls_ports(h)
+    if tl:
+        row["tls"] = [tlsposture.compact(x) for x in tl]
+
+
 async def _tls_posture(ctx, a):
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
     inv = {h["host"]: h for h in ctx.db.hosts(ctx.scan_id)}
@@ -718,14 +730,18 @@ async def _tls_posture(ctx, a):
         ports = _pq_ports(h)
         if not ports:
             state, why = cov.cell(h, "tls_pq", ctx.cov.marks, ctx.cov.domains)
-            rows.append({"host": name, "measured": False, "state": state,
-                         "reason": why or ("not port-scanned yet: run port_scan" if state == cov.PENDING else state)})
+            row = {"host": name, "measured": False, "state": state,
+                   "reason": why or ("not port-scanned yet: run port_scan" if state == cov.PENDING else state)}
+            _tls_attach(row, h)
+            rows.append(row)
             continue
         vs = [p["verdict"] for p in ports if p.get("verdict")]
         worst = next((v for v in _VERDICT_RANK if v in vs), "unknown")
         counts[worst] = counts.get(worst, 0) + 1
-        rows.append({"host": name, "measured": True, "worst_verdict": worst,
-                     "weak_auth": any(p.get("auth") == "weak" for p in ports), "ports": ports})
+        row = {"host": name, "measured": True, "worst_verdict": worst,
+               "weak_auth": any(p.get("auth") == "weak" for p in ports), "ports": ports}
+        _tls_attach(row, h)
+        rows.append(row)
     return {"hosts": rows, "worst_verdict_counts": counts, "skipped": skipped}
 
 

@@ -36,7 +36,7 @@ from . import cvescan
 from . import favicon
 from . import lookalike
 from . import probe_services
-from . import pqscan
+from . import pqscan, tlsposture
 from . import seocheck
 from . import takeover
 from . import edge
@@ -118,8 +118,9 @@ def scannable(ip: str, allow_private: bool) -> bool:
 
 
 # Az aktív fázis által írt host-mezők (a többi fázis eredményét nem írja felül).
+TLS_MAX_PORTS = 4    # hostonként ennyi TLS-portra készül TLS-posture (RECON_TLS_POSTURE=0 kikapcsolja)
 PQ_MAX_PORTS = 6     # hostonként ennyi TLS-portot mér a kvantum-próba (portonként 1–3 rövid kapcsolat)
-_ACTIVE_FIELDS = ("ports", "scanned", "tech", "exposed_flags", "vuln", "pq", "takeover", "tls_sans", "favicon")
+_ACTIVE_FIELDS = ("ports", "scanned", "tech", "exposed_flags", "vuln", "pq", "tls", "takeover", "tls_sans", "favicon")
 # Shodan InternetDB (kulcs nélküli, nem kereskedelmi célra ingyenes passzív adat): IP-nként egy kérés, ~2/s.
 INTERNETDB = os.getenv("RECON_INTERNETDB", "1") == "1"
 INTERNETDB_MAX = int(os.getenv("RECON_INTERNETDB_MAX", "200"))
@@ -633,6 +634,25 @@ class Engine:
                                 d["pq"] = res_pq[0]
                                 if len(res_pq) > 1:
                                     d["pq"]["others"] = res_pq[1:]
+                            # TLS-posture (protokoll, cipher, tanúsítvány, HSTS, OCSP) ugyanazokon a TLS-portokon
+                            if os.environ.get("RECON_TLS_POSTURE", "1") != "0":
+                                pmap = {p["port"]: p for p in ports_out}
+                                res_tls = []
+                                for tp in [x for x in tls_open if not (
+                                        pqscan.is_ssh_port(pmap[x]) and x not in pqscan.STARTTLS_PORTS
+                                        and x not in pqscan.TLS_PORTS_HINT)][:TLS_MAX_PORTS]:
+                                    try:
+                                        r_tls = await asyncio.wait_for(tlsposture.assess(
+                                            host, port_ip[tp], tp, http=tp in TLS_PORTS and tp not in (465, 993, 995, 636, 990),
+                                            starttls=pqscan.STARTTLS_PORTS.get(tp), timeout=self.ftimeout,
+                                            sem=self._gsem), timeout=self.ftimeout * 6)
+                                    except Exception:  # noqa: BLE001
+                                        r_tls = None
+                                    if r_tls:
+                                        res_tls.append(r_tls)
+                                        d.setdefault("vuln", []).extend(r_tls.get("findings") or [])
+                                if res_tls:
+                                    d["tls"] = tlsposture.host_summary(res_tls)
                         await self._confirm_takeover(client, host, d)
                         sans = sorted({s.lower().lstrip("*.") for p in ports_out
                                        for s in (p.get("tls", {}) or {}).get("sans", [])
@@ -649,6 +669,13 @@ class Engine:
                                        sum(len(x.get("ports", [])) for x in self.db.hosts(self.id)))
 
                 await asyncio.gather(*(one(h, d) for h, d in targets))
+
+                # tanúsítvány-újrahasznosítás: ugyanaz az ujjlenyomat hány hoston szerepel (az egész leltárban)
+                try:
+                    for hn, tl in tlsposture.apply_reuse(self.db.hosts(self.id)).items():
+                        self.db.update_host_fields(self.id, hn, {"tls": tl})
+                except Exception:  # noqa: BLE001
+                    pass
 
                 # opcionális DNS-brute (aktív: nagy volumen) – csak egyetlen domain célpontnál értelmes
                 if self.brute and self.target_kind == "domain" and only is None:
