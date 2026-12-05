@@ -223,7 +223,8 @@ def _host_clean(h: dict) -> dict:
         out["takeover"] = h["takeover"]
     if h.get("pq") and h["pq"].get("kex"):
         pq = h["pq"]
-        out["quantum"] = {"verdict": pq.get("verdict"), "key_exchange": pq.get("kex"), "certificate": pq.get("cert")}
+        out["quantum"] = [{"port": x.get("port"), "verdict": x.get("verdict"), "auth": x.get("auth"),
+                           "key_exchange": x.get("kex"), "certificate": x.get("cert")} for x in _pq_ports(pq)]
     if h.get("tls_sans"):
         out["tls_sans"] = h["tls_sans"]
     return out
@@ -400,6 +401,75 @@ def _net_line(i: dict) -> str:
     return " · ".join(p for p in parts if p)
 
 
+def _pq_ports(pq: dict | None) -> list[dict]:
+    """A hoston mért TLS-portok PQ-eredményei: az első (443 előnyben) + az `others` lista."""
+    pq = pq or {}
+    return [x for x in [pq, *(pq.get("others") or [])] if x and x.get("kex")]
+
+
+def _pq_lines(h: dict, t: dict) -> list[str]:
+    """Portonként egy nyers (nem escape-elt) sor: verdikt · kulcscsere · TLS · cert · aláírás · gyenge cert."""
+    xs = _pq_ports(h.get("pq"))
+    vmap = {"hybrid": t["pq_hybrid"], "classical": t["pq_classical"], "unknown": t["pq_unknown"]}
+    out = []
+    for x in xs:
+        k, c = x.get("kex") or {}, x.get("cert") or {}
+        det = []
+        if k.get("group"):
+            det.append(f'{t["pq_kex"]} {k["group"]}')
+        if k.get("tls"):
+            det.append(f'TLS {k["tls"]}')
+        if c.get("key_alg"):
+            det.append(f'{t["pq_cert"]} {c["key_alg"]}' + (f' {c["key_bits"]}' if c.get("key_bits") else ""))
+        if c.get("sig_alg"):
+            det.append(f'{t["pq_sig"]} {c["sig_alg"]}')
+        if x.get("auth") == "weak":
+            det.append(t["pq_weak"])
+        pre = f'{x["port"]}: ' if len(xs) > 1 and x.get("port") else ""
+        out.append(pre + vmap.get(x.get("verdict"), "?") + (" · " + " · ".join(det) if det else ""))
+    return out
+
+
+def _pq_summary(hosts: list[dict]) -> dict:
+    s = {"ports": 0, "hybrid": 0, "classical": 0, "weak_cert": 0}
+    for h in hosts:
+        for x in _pq_ports(h.get("pq")):
+            s["ports"] += 1
+            s["hybrid"] += x.get("verdict") == "hybrid"
+            s["classical"] += x.get("verdict") == "classical"
+            s["weak_cert"] += x.get("auth") == "weak"
+    return s
+
+
+def _pq_summary_txt(hosts: list[dict], lang: str = "hu") -> str:
+    s = _pq_summary(hosts)
+    if not s["ports"]:
+        return ""
+    if lang == "en":
+        txt = f'{s["hybrid"]}/{s["ports"]} TLS ports offer post-quantum (hybrid ML-KEM) key exchange'
+        if s["weak_cert"]:
+            txt += f' · {s["weak_cert"]} weak certificate(s) (RSA <2048 bit / SHA-1)'
+    else:
+        txt = f'{s["hybrid"]}/{s["ports"]} TLS-port kínál poszt-kvantum (hibrid ML-KEM) kulcscserét'
+        if s["weak_cert"]:
+            txt += f' · {s["weak_cert"]} gyenge tanúsítvány (RSA <2048 bit / SHA-1)'
+    return txt
+
+
+def _dnssec_txt(p: dict, lang: str = "hu") -> str:
+    """„✓ van — KSK ECDSAP256SHA256, ZSK RSASHA256 1024 ⚠ gyenge” – a DNSSEC-algoritmusokkal."""
+    en = lang == "en"
+    base = ("✓ present" if en else "✓ van") if p.get("dnssec") else ("✗ missing" if en else "✗ hiányzik")
+    keys, algs = p.get("dnssec_keys") or [], p.get("dnssec_algs") or []
+    warn = {"deprecated": "⚠ deprecated" if en else "⚠ elavult", "weak": "⚠ weak" if en else "⚠ gyenge"}
+    if keys:
+        items = [f'{k["role"]} {k["name"]}' + (f' {k["bits"]}' if k.get("bits") else "")
+                 + (f' {warn[k["status"]]}' if k.get("status") in warn else "") for k in keys]
+    else:
+        items = [a["name"] + (f' {warn[a["status"]]}' if a.get("status") in warn else "") for a in algs]
+    return base + (" — " + ", ".join(items) if items else "")
+
+
 def _host_md(h: dict) -> str:
     st = _status(h)
     badge = {"takeover": "🔴 TAKEOVER", "exposed": "🟠 KITETT", "live": "🟢 élő", "dead": "⚪ nem él"}[st]
@@ -425,23 +495,15 @@ def _host_md(h: dict) -> str:
     if h.get("tech"):
         lines.append("")
         lines.append("**Technológia:** " + ", ".join(h["tech"]))
-    # kvantum-reziliencia
-    if h.get("pq") and h["pq"].get("kex"):
-        pq = h["pq"]
-        k, c = pq.get("kex", {}), pq.get("cert", {})
-        vmap = {"hybrid": "kvantum-biztos (hibrid ML-KEM)", "classical": "klasszikus — HNDL-kockázat", "unknown": "ismeretlen"}
-        det = []
-        if k.get("group"):
-            det.append(f"kulcscsere {k['group']}")
-        if k.get("tls"):
-            det.append(f"TLS {k['tls']}")
-        if c.get("key_alg"):
-            det.append(f"cert {c['key_alg']}" + (f" {c['key_bits']}" if c.get("key_bits") else ""))
-        if c.get("sig_alg"):
-            det.append(f"aláírás {c['sig_alg']}")
+    # kvantum-reziliencia (portonként)
+    pql = _pq_lines(h, _RT["hu"])
+    if pql:
         lines.append("")
-        lines.append(f"**Kvantum-reziliencia (TLS):** {vmap.get(pq.get('verdict'), '?')}"
-                     + (" · " + " · ".join(det) if det else ""))
+        if len(pql) == 1:
+            lines.append(f"**Kvantum-reziliencia (TLS):** {pql[0]}")
+        else:
+            lines.append("**Kvantum-reziliencia (TLS):**")
+            lines += [f"- {x}" for x in pql]
     # takeover
     if h.get("takeover") and h["takeover"].get("service"):
         t = h["takeover"]
@@ -544,6 +606,9 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
     L.append("")
     L.append(f"**Összegzés:** {len(hosts)} host · {n_live} élő · {n_tk} takeover · {n_exp} kitett · {n_ports} nyitott port")
     L.append("")
+    if _pq_summary_txt(hosts):
+        L.append(f"**Kvantum-reziliencia:** {_pq_summary_txt(hosts)}")
+        L.append("")
     L += _ai_md(scan.get("ai"), hosts)
     L += _grouped_md(_grouped(hosts, "hu"))
     # posture
@@ -556,7 +621,8 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
     L.append(f"- **CAA:** " + (", ".join(p["caa"]) if p.get("caa") else "✗ nincs"))
     L.append(f"- **MX:** " + (", ".join(p["mx"]) if p.get("mx") else "✗ nincs"))
     L.append(f"- **NS:** " + (", ".join(p["ns"]) if p.get("ns") else "—"))
-    L.append(f"- **MTA-STS:** {ok(p.get('mta_sts'))} · **TLS-RPT:** {ok(p.get('tls_rpt'))} · **BIMI:** {ok(p.get('bimi'))} · **DNSSEC:** {ok(p.get('dnssec'))}")
+    L.append(f"- **MTA-STS:** {ok(p.get('mta_sts'))} · **TLS-RPT:** {ok(p.get('tls_rpt'))} · **BIMI:** {ok(p.get('bimi'))}")
+    L.append(f"- **DNSSEC:** {_dnssec_txt(p, 'hu')}")
     ext_l = _ext_lines(scan, "hu")
     if ext_l:
         L.append("")
@@ -610,12 +676,21 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
 # Semleges paletta: sötét kékeszöld fejléc, cián akcentcsík, halvány host-sávozás.
 _DARK, _ACCENT, _PALE = "0E2733", "0B8FA0", "E7F2F6"
 _X_HEADERS = ["Host", "Alive", "IP Address(es)", "CNAME", "Port", "Service",
-              "HTTP Status", "Server", "Page Title", "TLS CN", "Banner"]
-_X_WIDTHS = [39, 8, 49, 39, 8, 14, 13, 34, 34, 32, 37]
+              "HTTP Status", "Server", "Page Title", "TLS CN", "Banner", "PQ (TLS)"]
+_X_WIDTHS = [39, 8, 49, 39, 8, 14, 13, 34, 34, 32, 37, 30]
+_X_LAST = chr(64 + len(_X_HEADERS))          # utolsó oszlop betűje (L)
 _X_CENTER = {2, 5, 7}
 _X_NUM = {5, 7}
 _X_STATUS = [(200, 299, "D6EEDD", "1F8A4C"), (300, 399, "DCEBF3", "1F5E80"),
              (400, 499, "FBE6CF", "9A6A12"), (500, 599, "F6D9D5", "B02A1E")]
+
+
+def _pq_cell(x: dict | None) -> str:
+    """XLSX-cella egy port PQ-eredményéhez: „hybrid X25519MLKEM768” / „classical x25519 · weak cert”."""
+    if not x:
+        return ""
+    v = (x.get("verdict") or "unknown") + (f' {x["kex"]["group"]}' if (x.get("kex") or {}).get("group") else "")
+    return v + (" · weak cert" if x.get("auth") == "weak" else "")
 
 
 def _x_rows(hosts: list[dict]) -> list[list]:
@@ -628,14 +703,15 @@ def _x_rows(hosts: list[dict]) -> list[list]:
         cname = h.get("cname") or ""
         ports = h.get("ports") or []
         if not ports:
-            out.append([h["host"], alive, ips, cname, "", "", "", "", "", "", ""])
+            out.append([h["host"], alive, ips, cname, "", "", "", "", "", "", "", ""])
             continue
+        pqp = {x.get("port"): x for x in _pq_ports(h.get("pq"))}
         for p in ports:
             http = p.get("http") or {}
             tls = p.get("tls") or {}
             out.append([h["host"], alive, ips, cname, p["port"], p.get("name", ""),
                         http.get("status", ""), http.get("server", ""), http.get("title", ""),
-                        tls.get("cn", ""), (p.get("banner") or "")[:200]])
+                        tls.get("cn", ""), (p.get("banner") or "")[:200], _pq_cell(pqp.get(p["port"]))])
     return out
 
 
@@ -663,15 +739,15 @@ def build_xlsx(scan: dict, hosts: list[dict], classification: str = "Confidentia
 
     ws["A1"] = f"Domain Recon — {domain}"
     ws["A1"].font = Font(name="Calibri", size=18, bold=True, color=_DARK)
-    ws["K1"] = classification
-    ws["K1"].font = Font(name="Calibri", size=10, color="000000")
-    ws["K1"].alignment = Alignment(horizontal="right")
+    ws[f"{_X_LAST}1"] = classification
+    ws[f"{_X_LAST}1"].font = Font(name="Calibri", size=10, color="000000")
+    ws[f"{_X_LAST}1"].alignment = Alignment(horizontal="right")
     ws["A2"] = ('="External attack-surface scan   ·   "&COUNTA($A$5:$A$%d)&'
                 '"   records   ·   Scan %s   ·   ID %s"') % (last, ts, scan_id)
     ws["A2"].font = Font(name="Calibri", size=10, color=_DARK)
     ws["A2"].comment = Comment(f"domain-recon scan · domain {domain} · id {scan_id} · {ts} · "
                                f"v{scan.get('version','')} {scan.get('build','')}".strip(), "recon")
-    for c in range(1, 12):
+    for c in range(1, len(_X_HEADERS) + 1):
         ws.cell(3, c).fill = fill(_ACCENT)
     ws.row_dimensions[3].height = 6
 
@@ -683,7 +759,7 @@ def build_xlsx(scan: dict, hosts: list[dict], classification: str = "Confidentia
     ws.row_dimensions[4].height = 22
 
     for r, row in enumerate(data, first):
-        for c in range(1, 12):
+        for c in range(1, len(_X_HEADERS) + 1):
             v = row[c - 1] if c - 1 < len(row) else ""
             v = None if v == "" else v
             if v is not None and c in _X_NUM:
@@ -699,9 +775,9 @@ def build_xlsx(scan: dict, hosts: list[dict], classification: str = "Confidentia
     for i, w in enumerate(_X_WIDTHS):
         ws.column_dimensions[chr(65 + i)].width = w
     ws.freeze_panes = "A5"
-    ws.auto_filter.ref = f"A4:K{last}"
+    ws.auto_filter.ref = f"A4:{_X_LAST}{last}"
 
-    body, gcol = f"A{first}:K{last}", f"G{first}:G{last}"
+    body, gcol = f"A{first}:{_X_LAST}{last}", f"G{first}:G{last}"
     prio = 1
     for lo, hi, bg, fc in _X_STATUS:
         rule = CellIsRule(operator="between", formula=[str(lo), str(hi)], fill=fill(bg), font=Font(color=fc))
@@ -739,7 +815,7 @@ _RT = {
    "cve_ver":"Ismert CVE — verzió alapján","cve_fp":"Ismert CVE — ujjlenyomat alapján","vuln":"Kitettség / sebezhetőség",
    "exposed_svc":"Kitett szolgáltatás","svc_tools":"Kitett eszközök (AI / low-code / monitoring)","disco_sec":"Content discovery (útfelderítés)","pq":"Kvantum-reziliencia (TLS)",
    "pq_hybrid":"kvantum-biztos (hibrid ML-KEM)","pq_classical":"klasszikus — HNDL-kockázat","pq_unknown":"ismeretlen",
-   "pq_kex":"kulcscsere","pq_cert":"cert","pq_sig":"aláírás",
+   "pq_kex":"kulcscsere","pq_cert":"cert","pq_sig":"aláírás","pq_weak":"⚠ gyenge tanúsítvány (RSA <2048 / SHA-1)","pq_sum":"Kvantum-reziliencia",
    "th_port":"Port","th_svc":"Szolgáltatás","th_detail":"Részlet","th_rtt":"RTT","tls_san":"TLS SAN",
    "p_silent":"nem válaszol – nem megerősített",
    "footer":"sadrobot · domain-recon · csak engedélyezett célpontra",
@@ -756,7 +832,7 @@ _RT = {
    "cve_ver":"Known CVE — by version","cve_fp":"Known CVE — by fingerprint","vuln":"Exposure / vulnerability",
    "exposed_svc":"Exposed service","svc_tools":"Exposed tools (AI / low-code / monitoring)","disco_sec":"Content discovery (paths)","pq":"Quantum resilience (TLS)",
    "pq_hybrid":"quantum-safe (hybrid ML-KEM)","pq_classical":"classical — HNDL risk","pq_unknown":"unknown",
-   "pq_kex":"key exchange","pq_cert":"cert","pq_sig":"signature",
+   "pq_kex":"key exchange","pq_cert":"cert","pq_sig":"signature","pq_weak":"⚠ weak certificate (RSA <2048 / SHA-1)","pq_sum":"Quantum resilience",
    "th_port":"Port","th_svc":"Service","th_detail":"Detail","th_rtt":"RTT","tls_san":"TLS SAN",
    "p_silent":"no response – unconfirmed",
    "footer":"sadrobot · domain-recon · authorised targets only",
@@ -878,19 +954,9 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
     _find_list(h.get("disco") or [], t["disco_sec"])
     if h.get("exposed_flags"):
         out.append(f'<p><b>{t["exposed_svc"]}:</b> ' + E(", ".join(h["exposed_flags"])) + "</p>")
-    if h.get("pq") and h["pq"].get("kex"):
-        pq = h["pq"]; k = pq.get("kex", {}); c = pq.get("cert", {})
-        vmap = {"hybrid": t["pq_hybrid"], "classical": t["pq_classical"], "unknown": t["pq_unknown"]}
-        det = []
-        if k.get("group"):
-            det.append(t["pq_kex"] + " " + E(k["group"]))
-        if k.get("tls"):
-            det.append("TLS " + E(str(k["tls"])))
-        if c.get("key_alg"):
-            det.append(t["pq_cert"] + " " + E(c["key_alg"]) + (f" {c['key_bits']}" if c.get("key_bits") else ""))
-        if c.get("sig_alg"):
-            det.append(t["pq_sig"] + " " + E(c["sig_alg"]))
-        out.append(f'<p><b>{t["pq"]}:</b> {vmap.get(pq.get("verdict"),"?")}' + (" · " + " · ".join(det) if det else "") + "</p>")
+    pql = _pq_lines(h, t)
+    if pql:
+        out.append(f'<p><b>{t["pq"]}:</b> ' + "<br>".join(E(x) for x in pql) + "</p>")
     if h.get("ports"):
         rows = ""
         for pp in h["ports"]:
@@ -939,6 +1005,8 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
     stats = stat(t["st_host"], len(hosts)) + stat(t["st_live"], n_live) + stat(t["st_tk"], n_tk) + stat(t["st_exp"], n_exp) \
         + stat(t["st_ports"], n_ports) + (stat(t["st_cve"], n_cve) if n_cve else "")
 
+    pq_sum = _pq_summary_txt(hosts, lang) if focus == "full" else ""
+    pq_sum_html = f'<p><b>{t["pq_sum"]}:</b> {E(pq_sum)}</p>' if pq_sum else ""
     posture = ""
     if p and focus == "full":
         def ok(v):
@@ -950,7 +1018,7 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
                    f'<li>MX: {E(", ".join(p.get("mx") or [])) or t["none"]}</li>'
                    f'<li>NS: {E(", ".join(p.get("ns") or [])) or "—"}</li>'
                    f'<li>MTA-STS: {ok(p.get("mta_sts"))}</li><li>TLS-RPT: {ok(p.get("tls_rpt"))}</li>'
-                   f'<li>BIMI: {ok(p.get("bimi"))}</li><li>DNSSEC: {ok(p.get("dnssec"))}</li></ul>')
+                   f'<li>BIMI: {ok(p.get("bimi"))}</li><li>DNSSEC: {E(_dnssec_txt(p, lang))}</li></ul>')
         ext_l = _ext_lines(scan, lang)
         if ext_l:
             posture += (f'<h2>{"Extended discovery" if lang == "en" else "Bővített felderítés"}</h2><ul class="post">'
@@ -1011,6 +1079,7 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
 <h1>{t["title"]} {E(domain)}</h1>
 <p class="sub">{_fmt_dt(scan.get('created'))} · {ver} · {t["passive"]}: {E(str(scan.get('status','?')))} · {t["active"]}: {E(str(scan.get('active_status','none')))} · {t["cve"]}: {E(str(scan.get('cve_status','none')))}</p></header>
 <div class="stats">{stats}</div>
+{pq_sum_html}
 {_ai_html(scan.get("ai"), lang, hosts) if focus != "cve" else ""}
 {_grouped_html(_grouped(hosts, lang, cvefilter if focus == "cve" else None), lang) if focus != "ai" else ""}
 {posture}
@@ -1078,6 +1147,8 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
                              ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
                              ("LEFTPADDING", (0, 0), (-1, -1), 8)]))
     story += [tbl, Spacer(1, 8)]
+    if focus == "full" and _pq_summary_txt(hosts, lang):
+        story += [Paragraph(f'<b>{E(t["pq_sum"])}:</b> {E(_pq_summary_txt(hosts, lang))}', S["n"]), Spacer(1, 6)]
 
     ai = scan.get("ai")
     if ai and focus != "cve" and (ai.get("summary") or ai.get("conclusions")):
@@ -1128,7 +1199,7 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
                          ("MX", ", ".join(p.get("mx") or []) or t["none"]),
                          ("NS", ", ".join(p.get("ns") or []) or "—"),
                          ("MTA-STS", ok(p.get("mta_sts"))), ("TLS-RPT", ok(p.get("tls_rpt"))),
-                         ("BIMI", ok(p.get("bimi"))), ("DNSSEC", ok(p.get("dnssec"))),
+                         ("BIMI", ok(p.get("bimi"))), ("DNSSEC", _dnssec_txt(p, lang)),
                          *((("Extended discovery" if lang == "en" else "Bővített felderítés"), x) for x in _ext_lines(scan, lang)),
                          (("Lookalike domains" if lang == "en" else "Megtévesztő domainek"),
                           ", ".join(x["domain"] for x in _lk_rows(scan)[:40]) or "—")):
@@ -1193,15 +1264,9 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
                                         f'{E(str(v.get("product","")))}{ver} — {E(_fl(v, lang, "title"))}{cveid}{ev}', S["find"]))
             if h.get("exposed_flags"):
                 fl.append(Paragraph(f'<b>{t["exposed_svc"]}:</b> {E(", ".join(h["exposed_flags"]))}', S["n"]))
-            if h.get("pq") and h["pq"].get("kex"):
-                pq = h["pq"]; k = pq.get("kex", {}); c = pq.get("cert", {})
-                vmap = {"hybrid": t["pq_hybrid"], "classical": t["pq_classical"], "unknown": t["pq_unknown"]}
-                det = [x for x in [f'{t["pq_kex"]} {k.get("group","")}' if k.get("group") else "",
-                                   f'TLS {k.get("tls","")}' if k.get("tls") else "",
-                                   f'{t["pq_cert"]} {c.get("key_alg","")}' if c.get("key_alg") else "",
-                                   f'{t["pq_sig"]} {c.get("sig_alg","")}' if c.get("sig_alg") else ""] if x]
-                fl.append(Paragraph(f'<b>{t["pq"]}:</b> {E(vmap.get(pq.get("verdict"),"?"))}'
-                                    + (" &middot; " + E(" · ".join(det)) if det else ""), S["n"]))
+            pql = _pq_lines(h, t)
+            if pql:
+                fl.append(Paragraph(f'<b>{t["pq"]}:</b> ' + "<br/>".join(E(x) for x in pql), S["n"]))
             if h.get("ports"):
                 rows = [[P(t["th_port"], "sm"), P(t["th_svc"], "sm"), P(t["th_detail"], "sm"), P(t["th_rtt"], "sm")]]
                 for pp in h["ports"]:

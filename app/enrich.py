@@ -54,15 +54,51 @@ async def reverse_dns(ip: str) -> str | None:
 DKIM_SELECTORS = ["default", "google", "selector1", "selector2", "k1", "dkim", "mail", "s1", "s2"]
 
 
+# DNSSEC-algoritmusok (IANA; ajánlás: RFC 8624). PQ-algoritmus még nincs szabványosítva → a legjobb is „classical”.
+DNSSEC_ALGS = {1: "RSAMD5", 3: "DSA", 5: "RSASHA1", 6: "DSA-NSEC3-SHA1", 7: "RSASHA1-NSEC3-SHA1", 8: "RSASHA256",
+               10: "RSASHA512", 12: "ECC-GOST", 13: "ECDSAP256SHA256", 14: "ECDSAP384SHA384", 15: "ED25519",
+               16: "ED448", 23: "ECC-GOST12"}
+DNSSEC_DEPRECATED = {1, 3, 5, 6, 7, 12}
+DNSSEC_RSA_MIN = 2048
+
+
+def dnssec_crypto(ds: list[str], dnskey: list[str]) -> dict:
+    """A DS („keytag alg digest”) és DNSKEY („flags alg bits”) rekordokból: algoritmusok és kulcsok állapota.
+    status: deprecated (elavult, cserélendő) | weak (RSA <2048 bit) | classical (ma rendben, de nem PQ)."""
+    algs, keys = {}, []
+    for r in ds:
+        p = r.split()
+        if len(p) >= 2 and p[1].isdigit():
+            algs.setdefault(int(p[1]), None)
+    for r in dnskey:
+        p = r.split()
+        if len(p) < 3 or not all(x.isdigit() for x in p[:3]):
+            continue
+        flags, alg, bits = int(p[0]), int(p[1]), int(p[2])
+        if not flags & 0x0100:                       # nem zónakulcs
+            continue
+        algs.setdefault(alg, None)
+        st = "deprecated" if alg in DNSSEC_DEPRECATED else ("weak" if bits and bits < DNSSEC_RSA_MIN else "classical")
+        keys.append({"role": "KSK" if flags & 1 else "ZSK", "alg": alg,
+                     "name": DNSSEC_ALGS.get(alg, str(alg)), "bits": bits or None, "status": st})
+    out = {}
+    if algs:
+        out["dnssec_algs"] = [{"alg": a, "name": DNSSEC_ALGS.get(a, str(a)),
+                               "status": "deprecated" if a in DNSSEC_DEPRECATED else "classical"} for a in sorted(algs)]
+    if keys:
+        out["dnssec_keys"] = sorted(keys, key=lambda k: (k["role"], k["alg"], -(k["bits"] or 0)))
+    return out
+
+
 async def domain_posture(domain: str) -> dict:
     out: dict = {}
     async def q(name, qt):
         _, recs = await nc.dns_query(name, qt)
         return recs
-    mx, ns, txt, caa, dmarc, sts, tlsrpt, bimi, ds = await asyncio.gather(
+    mx, ns, txt, caa, dmarc, sts, tlsrpt, bimi, ds, dnskey = await asyncio.gather(
         q(domain, "MX"), q(domain, "NS"), q(domain, "TXT"), q(domain, "CAA"), q(f"_dmarc.{domain}", "TXT"),
         q(f"_mta-sts.{domain}", "TXT"), q(f"_smtp._tls.{domain}", "TXT"), q(f"default._bimi.{domain}", "TXT"),
-        q(domain, "DS"))
+        q(domain, "DS"), q(domain, "DNSKEY"))
     if mx:
         out["mx"] = mx
     if ns:
@@ -86,6 +122,7 @@ async def domain_posture(domain: str) -> dict:
     out["tls_rpt"] = next((t for t in tlsrpt if t.lower().startswith("v=tlsrptv1")), None)
     out["bimi"] = next((t for t in bimi if t.lower().startswith("v=bimi1")), None)
     out["dnssec"] = bool(ds)
+    out.update(dnssec_crypto(ds, dnskey))
     # egyszerű értékelés a UI-hoz
     out["spf_ok"] = bool(out["spf"])
     out["dmarc_ok"] = bool(out["dmarc"])

@@ -7,7 +7,8 @@ Két jel:
      forgalom „harvest-now, decrypt-later” ellen védett. (A pqcheck-ből átvett technika; nem kell
      helyi PQC-könyvtár, bármilyen OpenSSL-lel működik.)
   2) Tanúsítvány (hitelesítés): a szerver cert nyilvános kulcsa és aláírása (RSA/ECDSA/EdDSA ma
-     klasszikus → Shor ellen sebezhető; ML-DSA/SPHINCS+ → PQ). Ez csak a kapcsolat idején számít.
+     klasszikus → Shor ellen sebezhető; ML-DSA/SLH-DSA → PQ). Ez csak a kapcsolat idején számít, ezért
+     külön jelzés (`auth`): weak = RSA <2048 bit vagy MD5/SHA-1 aláírás (már ma is gyenge).
 
 Visszaad egy kompakt értékelést; a célponton 1–3 rövid TLS-kapcsolatot nyit hostonként.
 """
@@ -134,12 +135,17 @@ def _oid(b):
 
 
 _KEY_OID = {
-    "1.2.840.113549.1.1.1": ("RSA", "classical"),
+    "1.2.840.113549.1.1.1": ("RSA", "classical"), "1.2.840.113549.1.1.10": ("RSA-PSS", "classical"),
     "1.2.840.10045.2.1": ("ECDSA", "classical"),
     "1.3.101.112": ("Ed25519", "classical"), "1.3.101.113": ("Ed448", "classical"),
     "2.16.840.1.101.3.4.3.17": ("ML-DSA-44", "pq"), "2.16.840.1.101.3.4.3.18": ("ML-DSA-65", "pq"),
     "2.16.840.1.101.3.4.3.19": ("ML-DSA-87", "pq"),
 }
+# SLH-DSA (FIPS 205, SPHINCS+) – NIST CSOR 2.16.840.1.101.3.4.3.20–31: kulcs és aláírás azonosítója ugyanaz
+_SLH = ["sha2-128s", "sha2-128f", "sha2-192s", "sha2-192f", "sha2-256s", "sha2-256f",
+        "shake-128s", "shake-128f", "shake-192s", "shake-192f", "shake-256s", "shake-256f"]
+_SLH_OID = {f"2.16.840.1.101.3.4.3.{20 + i}": (f"SLH-DSA-{n.upper()}", "pq") for i, n in enumerate(_SLH)}
+_KEY_OID.update(_SLH_OID)
 _CURVE = {"1.2.840.10045.3.1.7": "P-256", "1.3.132.0.34": "P-384", "1.3.132.0.35": "P-521"}
 _SIG_OID = {
     "1.2.840.113549.1.1.11": ("RSA-SHA256", "classical"), "1.2.840.113549.1.1.12": ("RSA-SHA384", "classical"),
@@ -149,7 +155,27 @@ _SIG_OID = {
     "1.3.101.112": ("Ed25519", "classical"), "1.3.101.113": ("Ed448", "classical"),
     "2.16.840.1.101.3.4.3.17": ("ML-DSA-44", "pq"), "2.16.840.1.101.3.4.3.18": ("ML-DSA-65", "pq"),
     "2.16.840.1.101.3.4.3.19": ("ML-DSA-87", "pq"),
+    # már kvantum nélkül is gyenge aláírások (ütközés): a cert_status „weak” lesz
+    "1.2.840.113549.1.1.4": ("RSA-MD5", "classical"), "1.2.840.113549.1.1.5": ("RSA-SHA1", "classical"),
+    "1.2.840.10045.4.1": ("ECDSA-SHA1", "classical"),
+    **_SLH_OID,
 }
+_WEAK_SIG = {"RSA-MD5", "RSA-SHA1", "ECDSA-SHA1"}
+RSA_MIN_BITS = 2048          # ez alatt már ma is gyenge (NIST SP 800-57/131A)
+
+
+def cert_status(c: dict) -> str:
+    """pq | weak | classical | unknown – a tanúsítvány (hitelesítés) összesített állapota."""
+    if not c or not c.get("key_alg"):
+        return "unknown"
+    if c.get("key_status") == "pq" and c.get("sig_status") == "pq":
+        return "pq"
+    if (c.get("key_bits") and str(c.get("key_alg", "")).startswith("RSA") and c["key_bits"] < RSA_MIN_BITS) \
+            or c.get("sig_alg") in _WEAK_SIG:
+        return "weak"
+    if "unknown" in (c.get("key_status"), c.get("sig_status")):
+        return "unknown"
+    return "classical"
 
 
 def classify_cert(der: bytes) -> dict:
@@ -161,7 +187,7 @@ def classify_cert(der: bytes) -> dict:
         top = _children(cert)                       # [tbs, sigAlg, sigValue]
         tbs = top[0][1]
         sigalg_oid = _oid(_children(top[1][1])[0][1])
-        name, st = _SIG_OID.get(sigalg_oid, (sigalg_oid, "classical"))
+        name, st = _SIG_OID.get(sigalg_oid, (sigalg_oid, "unknown"))   # ismeretlen ≠ klasszikus
         out["sig_alg"], out["sig_status"] = name, st
         elems = _children(tbs)
         i = 1 if elems and elems[0][0] == 0xA0 else 0   # optional [0] version
@@ -169,19 +195,23 @@ def classify_cert(der: bytes) -> dict:
         sp = _children(spki)
         algid = _children(sp[0][1])
         key_oid = _oid(algid[0][1])
-        kname, kst = _KEY_OID.get(key_oid, (key_oid, "classical"))
+        kname, kst = _KEY_OID.get(key_oid, (key_oid, "unknown"))
         if kname == "ECDSA" and len(algid) > 1:
             kname = "ECDSA " + _CURVE.get(_oid(algid[1][1]), "?")
         out["key_alg"], out["key_status"] = kname, kst
-        if key_oid == "1.2.840.113549.1.1.1":        # RSA → modulus bit length
+        if key_oid in ("1.2.840.113549.1.1.1", "1.2.840.113549.1.1.10"):   # RSA → modulus bit length
             bitstr = sp[1][1]
             inner = bitstr[1:] if bitstr and bitstr[0] == 0 else bitstr
             rsa = _children(inner)
+            if rsa and rsa[0][0] == 0x30:              # RSAPublicKey ::= SEQUENCE { modulus, exponent }
+                rsa = _children(rsa[0][1])
             if rsa and rsa[0][0] == 0x02:
                 m = rsa[0][1].lstrip(b"\x00")
                 out["key_bits"] = len(m) * 8
     except Exception:  # noqa: BLE001
         pass
+    if out.get("key_alg"):
+        out["cert_status"] = cert_status(out)
     return out
 
 
@@ -189,6 +219,10 @@ def _fetch_cert_sync(host, ip, port, timeout):
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
+    try:                        # a gyenge (RSA-1024, SHA-1) certet is lássuk, ne bukjon el a kézfogás
+        ctx.set_ciphers("ALL:@SECLEVEL=0")
+    except ssl.SSLError:
+        pass
     try:
         with socket.create_connection((ip, port), timeout=timeout) as raw:   # IP-re csatlakozunk
             with ctx.wrap_socket(raw, server_hostname=host) as ss:            # de a hostnév a SNI
@@ -231,4 +265,5 @@ async def assess(host: str, ip: str, port: int, timeout: float = 6.0) -> dict:
         verdict = "classical"        # klasszikus → harvest-now, decrypt-later kockázat
     else:
         verdict = "unknown"
-    return {"kex": kex, "cert": cert, "verdict": verdict, "port": port}
+    # verdict = titkosság (HNDL); auth = a tanúsítvány (hitelesítés) külön jelzése
+    return {"kex": kex, "cert": cert, "verdict": verdict, "auth": cert.get("cert_status", "unknown"), "port": port}

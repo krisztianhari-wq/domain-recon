@@ -615,6 +615,15 @@ function cvex(v) {
   return s;
 }
 
+// DNSSEC-algoritmusok röviden (KSK/ZSK + név + RSA-bit); ⚠ = elavult algoritmus vagy RSA <2048
+function dnssecVal(p) {
+  const keys = p.dnssec_keys || [], algs = p.dnssec_algs || [];
+  const items = keys.length
+    ? keys.map(k => `${k.role} ${k.name}${k.bits ? " " + k.bits : ""}${k.status !== "classical" ? " ⚠" : ""}`)
+    : algs.map(a => a.name + (a.status !== "classical" ? " ⚠" : ""));
+  return items.length ? esc(items.join(", ")) : "";
+}
+
 function renderPosture(s) {
   const p = s.posture;
   if (!p) { $("#posture").classList.add("hide"); return; }
@@ -626,7 +635,7 @@ function renderPosture(s) {
     postCell("mx", (p.mx || []).length > 0, (p.mx || []).length ? (p.mx.length + "×") : ""),
     postCell("ns", (p.ns || []).length > 0, (p.ns || []).length ? (p.ns.length + "×") : ""),
     postCell("mta_sts", !!p.mta_sts), postCell("tls_rpt", !!p.tls_rpt), postCell("bimi", !!p.bimi),
-    postCell("dnssec", !!p.dnssec),
+    postCell("dnssec", !!p.dnssec, dnssecVal(p)),
   ].join("");
   $("#postgrid").innerHTML = cells;
   const wc = s.wildcard || [];
@@ -701,17 +710,24 @@ const PQ_VERDICT = {hybrid: {hu: "kvantum-biztos (hibrid)", en: "quantum-safe (h
                     classical: {hu: "klasszikus — HNDL-kockázat", en: "classical — HNDL risk"},
                     unknown: {hu: "ismeretlen", en: "unknown"}};
 function pqBlock(pq) {
-  const k = pq.kex || {}, c = pq.cert || {};
-  const cls = pq.verdict === "hybrid" ? "good" : pq.verdict === "classical" ? "warn" : "";
+  // portonként egy sor: az első (443 előnyben) + pq.others
   const lang = L().startsWith("hu") ? "hu" : "en";
-  const vtxt = (PQ_VERDICT[pq.verdict] || PQ_VERDICT.unknown)[lang];
-  const parts = [];
-  if (k.group) parts.push(`${lang === "hu" ? "kulcscsere" : "key exchange"}: ${esc(k.group)}`);
-  if (k.tls) parts.push(`TLS ${esc(k.tls)}`);
-  if (c.key_alg) parts.push(`cert: ${esc(c.key_alg)}${c.key_bits ? " " + c.key_bits : ""}`);
-  if (c.sig_alg) parts.push(`${lang === "hu" ? "aláírás" : "signature"}: ${esc(c.sig_alg)}`);
-  return `<div class="kv" data-tip="${esc(explainRec("pq"))}"><b>${t("d_pq")}:</b> `
-    + `<span class="bdg ${cls}">${esc(vtxt)}</span> ${parts.map(p => `<span class="tag">${p}</span>`).join(" ")}</div>`;
+  const all = [pq, ...(pq.others || [])].filter(x => x && x.kex);
+  const rows = all.map(x => {
+    const k = x.kex || {}, c = x.cert || {};
+    const cls = x.verdict === "hybrid" ? "good" : x.verdict === "classical" ? "warn" : "";
+    const vtxt = (PQ_VERDICT[x.verdict] || PQ_VERDICT.unknown)[lang];
+    const parts = [];
+    if (k.group) parts.push(`${lang === "hu" ? "kulcscsere" : "key exchange"}: ${esc(k.group)}`);
+    if (k.tls) parts.push(`TLS ${esc(k.tls)}`);
+    if (c.key_alg) parts.push(`cert: ${esc(c.key_alg)}${c.key_bits ? " " + c.key_bits : ""}`);
+    if (c.sig_alg) parts.push(`${lang === "hu" ? "aláírás" : "signature"}: ${esc(c.sig_alg)}`);
+    const weak = x.auth === "weak"
+      ? ` <span class="bdg warn">${lang === "hu" ? "gyenge tanúsítvány" : "weak certificate"}</span>` : "";
+    const port = all.length > 1 && x.port ? `<span class="tag">${esc(String(x.port))}</span> ` : "";
+    return `${port}<span class="bdg ${cls}">${esc(vtxt)}</span>${weak} ${parts.map(p => `<span class="tag">${p}</span>`).join(" ")}`;
+  });
+  return `<div class="kv" data-tip="${esc(explainRec("pq"))}"><b>${t("d_pq")}:</b> ${rows.join("<br>")}</div>`;
 }
 
 function portChip(p) {

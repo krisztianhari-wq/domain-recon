@@ -54,7 +54,11 @@ Domain-feltérképező: aldomének (CT + passzív források) → DNS → (aktív
 - Egy IP-t egyszer szkennel (sok aldomén közös IP-n), de a HTTP-ujjlenyomat hostonként (vhost-aware); a hoston belüli ujjlenyomat korlátozottan párhuzamos (különben a polite túl lassú).
 - „Kitett” csak `exposed_flags`/`vuln` alapján (`isExposed()`) – a nyitott 22/SSH önmagában nem kitettség (felhasználói visszajelzés).
 - Ha a passzív fázis alig talál (≤1 host vagy 0 élő: wildcard cert / nincs apex A-rekord) → az aktív kártya jelzi és előre bepipálja a DNS-brute-ot (kliensoldali heurisztika).
-- PQ-TLS: kézzel épített TLS 1.3 ClientHello üres key_share-rel, hibrid ML-KEM csoportokat kínál; HRR a PQ csoporttal = PQ kulcscsere. Nincs PQC-lib (a pqcheck technikája). Cert: stdlib DER-parse (RSA/ECDSA/EdDSA klasszikus, ML-DSA/SPHINCS+ PQ). MD+JSON exportban is.
+- PQ-TLS: kézzel épített TLS 1.3 ClientHello üres key_share-rel, hibrid ML-KEM csoportokat kínál; HRR a PQ csoporttal = PQ kulcscsere. Nincs PQC-lib (a pqcheck technikája). Cert: stdlib DER-parse (RSA/ECDSA/EdDSA klasszikus, ML-DSA/SLH-DSA PQ, ismeretlen OID = `unknown`, nem klasszikus). MD+JSON exportban is.
+  Minden nyitott `TLS_PORTS` portot mér (`engine.PQ_MAX_PORTS`=6; az első a `pq`, a többi `pq.others`). `verdict` = kulcscsere (HNDL),
+  `auth` = cert: `weak` ha RSA <2048 vagy MD5/SHA-1 aláírás. Riport: portonkénti sor + összesítés, XLSX `PQ (TLS)` oszlop.
+  DNSSEC: DS + DNSKEY → `posture.dnssec_algs` / `dnssec_keys` (`enrich.dnssec_crypto`; elavult alg., RSA <2048 = ⚠). PQ DNSSEC-alg. még nincs.
+  Áttekintés és a további (P2/P3) helyek: `docs/pqc-attekintes.md`. Teszt: `tests/test_pqscan.py`.
 - Exportok hostonként tagolva (figyelmet igénylő → élő → nem élő). XLSX: host×port soronként, host-mező minden sorban (a sávozás miatt), HTTP-státusz színkód, fagyasztás+szűrő; de-brandelt paletta (#0E2733 fejléc, #0B8FA0 akcent) – nem céges színek.
 - Biztonság (AUDIT.md): CSV-képletinjekció (`_csv_safe`), SSRF (loopback/link-local/169.254 soha), `RECON_MAX_HOSTS=750`, `RECON_MAX_SOCKETS=512`, domain-hosszkorlát (ReDoS), SQL oszlopnév-fehérlista, `RECON_PROXY_SECRET` (`X-Recon-Proxy`) mélységi védelem, `RECON_ALLOWED_HOSTS`. CSP `style-src 'self' 'unsafe-inline'` (dinamikus sávok).
 

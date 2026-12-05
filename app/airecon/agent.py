@@ -129,6 +129,10 @@ How you work
   after the org). Treat their results as leads: confirm a related domain before scanning it, never test a credential.
 - Good leads: subdomains, other servers in OpenAPI specs, hosts in source maps, TLS SANs, admin / dev / staging names,
   exposed tools, outdated versions, the organization's IP ranges (org_ip_lookup, then add_targets).
+- After port_scan, a host record's `pq` field holds the measured TLS quantum resilience per port (`pq` plus
+  `pq.others`): verdict hybrid (post-quantum ML-KEM key exchange) or classical (traffic recorded today can be
+  decrypted later, "harvest now, decrypt later"), and `auth` = weak for RSA keys under 2048 bits or MD5/SHA-1
+  certificate signatures. Mention post-quantum migration in the recommended actions only from these measurements.
 - Use record_finding for conclusions that connect facts (an attack path, a chain of exposures); the tools already
   record their own single findings.
 - Large scopes: when the inventory has many alive hosts, split the work with delegate (e.g. one sub-agent per

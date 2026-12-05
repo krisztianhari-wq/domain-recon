@@ -12,7 +12,7 @@ import time
 import httpx
 
 RESOLVERS = [r.strip() for r in os.getenv("DNS_RESOLVERS", "1.1.1.1,8.8.8.8").split(",") if r.strip()]
-QTYPES = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "PTR": 12, "MX": 15, "TXT": 16, "AAAA": 28, "DS": 43, "CAA": 257}
+QTYPES = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "PTR": 12, "MX": 15, "TXT": 16, "AAAA": 28, "DS": 43, "DNSKEY": 48, "CAA": 257}
 
 
 # ---------------- DNS-kliens (UDP) ----------------
@@ -64,6 +64,20 @@ def _recv_tcp(packet: bytes, resolver: str, fam: int, timeout: float) -> bytes:
         s.close()
 
 
+def _dnskey_bits(alg: int, key: bytes) -> int:
+    """RSA-kulcs (RFC 3110: kitevőhossz, kitevő, modulus) modulusának bithossza; más algoritmusnál 0."""
+    if alg not in (1, 5, 7, 8, 10) or not key:
+        return 0
+    try:
+        if key[0]:
+            elen, off = key[0], 1
+        else:
+            elen, off = struct.unpack(">H", key[1:3])[0], 3
+        return int.from_bytes(key[off + elen:], "big").bit_length()
+    except (struct.error, IndexError):
+        return 0
+
+
 def _dns_query_sync(name: str, qtype: str, resolver: str, timeout: float):
     qt = QTYPES[qtype]
     tid = random.randint(0, 0xFFFF)
@@ -110,6 +124,9 @@ def _dns_query_sync(name: str, qtype: str, resolver: str, timeout: float):
         elif typ == 43 and rdl >= 4:                      # DS: key tag, algoritmus, digest-típus
             kt, alg, dt = struct.unpack(">HBB", rd[:4])
             out.append(f"{kt} {alg} {dt}")
+        elif typ == 48 and rdl >= 4:                      # DNSKEY: flags, alg, kulcsméret (RSA: modulus bit)
+            flags, _proto, alg = struct.unpack(">HBB", rd[:4])
+            out.append(f"{flags} {alg} {_dnskey_bits(alg, rd[4:])}")
         elif typ == 15:
             pref = struct.unpack(">H", rd[:2])[0]
             out.append(f"{pref} {_read_name(data, off + 2)[0]}")

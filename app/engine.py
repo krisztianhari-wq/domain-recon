@@ -90,6 +90,7 @@ def scannable(ip: str, allow_private: bool) -> bool:
 
 
 # Az aktív fázis által írt host-mezők (a többi fázis eredményét nem írja felül).
+PQ_MAX_PORTS = 6     # hostonként ennyi TLS-portot mér a kvantum-próba (portonként 1–3 rövid kapcsolat)
 _ACTIVE_FIELDS = ("ports", "scanned", "tech", "exposed_flags", "vuln", "pq", "takeover", "tls_sans", "favicon")
 # Shodan InternetDB (kulcs nélküli, nem kereskedelmi célra ingyenes passzív adat): IP-nként egy kérés, ~2/s.
 INTERNETDB = os.getenv("RECON_INTERNETDB", "1") == "1"
@@ -544,15 +545,21 @@ class Engine:
                                     d.setdefault("vuln", []).extend(extra)
                             except Exception:  # noqa: BLE001
                                 pass
-                            # kvantum-reziliencia a TLS-portra (443 előnyben), ha van
-                            tls_open = [p["port"] for p in ports_out if p["port"] in TLS_PORTS]
-                            if tls_open:
+                            # kvantum-reziliencia minden nyitott TLS-portra (max PQ_MAX_PORTS). Az első
+                            # (443 előnyben) a d["pq"], a többi a d["pq"]["others"] listába kerül.
+                            tls_open = sorted({p["port"] for p in ports_out if p["port"] in TLS_PORTS},
+                                              key=lambda x: (x != 443, x))[:PQ_MAX_PORTS]
+                            res_pq = []
+                            for tp in tls_open:
                                 async with self._gsem:
                                     try:
-                                        d["pq"] = await pqscan.assess(
-                                            host, ips[0], 443 if 443 in tls_open else tls_open[0], timeout=self.ftimeout)
+                                        res_pq.append(await pqscan.assess(host, ips[0], tp, timeout=self.ftimeout))
                                     except Exception:  # noqa: BLE001
                                         pass
+                            if res_pq:
+                                d["pq"] = res_pq[0]
+                                if len(res_pq) > 1:
+                                    d["pq"]["others"] = res_pq[1:]
                         await self._confirm_takeover(client, host, d)
                         sans = sorted({s.lower().lstrip("*.") for p in ports_out
                                        for s in (p.get("tls", {}) or {}).get("sans", [])
