@@ -141,6 +141,22 @@ class AgentTest(unittest.TestCase):
         self.assertEqual([(x["host"], x["evidence_ids"]) for x in finds], [("8.8.8.8", ["E1"])])
         self.assertEqual(sum(1 for e in ev if e["kind"] == "finding_rejected"), 4)
 
+    def test_finding_rejects_unknown_severity(self):
+        f = dict(goal_id=0, title="t", evidence="e", host="8.8.8.8", evidence_ids=["E1"])
+        client = FakeClient([
+            resp([use(1, "host_details", intent="x", goal_id=0, host="8.8.8.8")]),
+            resp([use(2, "record_finding", severity="catastrophic", **f),
+                  use(3, "record_finding", severity="HIGH", **f),
+                  use(4, "finish", reason="done")]),
+            resp([text("S")], stop="end_turn"),
+        ])
+        run_id, _ = asyncio.run(rn.start(self.db, ["8.8.8.8"], client=client))
+        tr = [c for c in client.calls[2]["messages"][-2]["content"] if isinstance(c, dict) and c.get("type") == "tool_result"]
+        self.assertEqual([bool(c.get("is_error")) for c in tr], [True, False, False])
+        self.assertIn("unknown severity", tr[0]["content"])
+        finds = [e["payload"] for e in Store(self.db).events(run_id) if e["kind"] == "finding"]
+        self.assertEqual([x["severity"] for x in finds], ["high"])
+
     def test_hard_budget_max_tokens_reserve_timeout(self):
         # 0,50 USD: az első kör becsült bemenete 20k×1,25 tok × 5 $/M = 0,125; az összegzés foglalása 0,125 + 8000×25/M
         # = 0,325 → a körre 0,05 USD marad = 2000 kimeneti token (nem a régi fix 16 000).

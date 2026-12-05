@@ -292,11 +292,23 @@ async def _discover(ctx, a):
     eng = ctx.engine()
     depth = ctx.scope.child_depth(parent)
     before = getattr(eng, "subscriber_skipped", 0)
+    eng.last_sources = {}
     new = await eng._discover(doms, {"ai_depth": depth, "found_by": a["from_host"] or "seed"})
+    dead = sorted(h for h, i in new.items() if not i.get("ips"))
     out = {"domains": doms, "added": len(new), "new_hosts": sorted(new)[:100], "depth": depth}
+    if dead:
+        out["unresolved_added"] = len(dead)   # a leltárba „nem élő” hostként kerültek (nem oldódnak fel)
     skipped = getattr(eng, "subscriber_skipped", 0) - before
     if skipped:
         out["subscriber_names_skipped"] = skipped   # ügyfél-PTR nevek (*.pool.<isp>), nem infrastruktúra
+    failed = {b: {n: r.get("error") for n, r in rep.items() if r.get("status") != "ok"}
+              for b, rep in (getattr(eng, "last_sources", None) or {}).items()}
+    failed = {b: f for b, f in failed.items() if f}
+    if failed:
+        # „nem válaszolt” ≠ „nincs találat”: a hiányzó nevek ilyenkor nem bizonyítják, hogy nincsenek
+        out["source_failures"] = failed
+        out["source_note"] = ("Some passive sources failed; an empty or short result may be incomplete, not proof "
+                              "that no more hosts exist. Consider dns_probe or retry later.")
     return out
 
 

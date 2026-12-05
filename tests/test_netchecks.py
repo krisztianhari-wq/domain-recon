@@ -34,6 +34,7 @@ class FakeSock:
     udp_payload = b""
     tcp_payload = b""
     last_query = b""
+    addr = "1.1.1.1"
 
     def __init__(self, fam, kind, *a):
         self.kind = kind
@@ -46,7 +47,7 @@ class FakeSock:
         FakeSock.last_query = data
 
     def recvfrom(self, _n):
-        return FakeSock.udp_payload, ("1.1.1.1", 53)
+        return FakeSock.udp_payload, (FakeSock.addr, 53)
 
     def connect(self, _addr):
         pass
@@ -64,6 +65,12 @@ class FakeSock:
 
 
 class DNSTest(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.object(nc.random, "randint", lambda a, b: 0x1234)
+        p.start()
+        self.addCleanup(p.stop)
+        FakeSock.addr = "1.1.1.1"
+
     def test_query_has_edns_opt(self):
         """A kimenő kérés ARCOUNT=1 és OPT (type=41) rekordot visz (EDNS0)."""
         FakeSock.udp_payload = _txt_response("example.com", "v=spf1 -all")
@@ -92,6 +99,35 @@ class DNSTest(unittest.TestCase):
         with mock.patch.object(nc.socket, "socket", FakeSock):
             rcode, recs = nc._dns_query_sync("example.com", "TXT", "1.1.1.1", 2.0)
         self.assertEqual(recs, ["v=spf1 -all"])
+
+    def _udp_fails(self, payload, addr="1.1.1.1"):
+        FakeSock.udp_payload = payload
+        FakeSock.addr = addr
+        with mock.patch.object(nc.socket, "socket", FakeSock):
+            with self.assertRaises(OSError):
+                nc._dns_query_sync("example.com", "TXT", "1.1.1.1", 2.0)
+
+    def test_wrong_transaction_id_rejected(self):
+        self._udp_fails(_txt_response("example.com", "x", tid=0x9999))
+
+    def test_query_bit_rejected(self):
+        """QR=0 (kérés, nem válasz) nem fogadható el."""
+        pkt = bytearray(_txt_response("example.com", "x"))
+        pkt[2] &= 0x7F
+        self._udp_fails(bytes(pkt))
+
+    def test_wrong_question_rejected(self):
+        self._udp_fails(_txt_response("other.example", "x"))
+
+    def test_wrong_source_rejected(self):
+        self._udp_fails(_txt_response("example.com", "x"), addr="6.6.6.6")
+
+    def test_tcp_reply_validated(self):
+        FakeSock.udp_payload = _truncated_udp("example.com")
+        FakeSock.tcp_payload = _txt_response("example.com", "x", tid=0x1)
+        with mock.patch.object(nc.socket, "socket", FakeSock):
+            with self.assertRaises(OSError):
+                nc._dns_query_sync("example.com", "TXT", "1.1.1.1", 2.0)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ Csak engedélyezett célpontot vizsgálj.
 from __future__ import annotations
 
 import asyncio
+import weakref
 import ipaddress
 import os
 import socket
@@ -64,7 +65,18 @@ INTENSITY = {
     "aggressive": (250, 8, 1.2, 4.0, 0.0),
 }
 
-_ENGINES: dict[str, "Engine"] = {}
+_ENGINES: dict[str, set["Engine"]] = {}      # scan_id -> a most futó fázisok (egy vizsgálaton több is futhat egyszerre)
+_GSEMS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()   # eseményhurkonként egy, folyamatszintű socket-korlát
+
+
+def global_sem() -> asyncio.Semaphore:
+    """Folyamatszintű socket-korlát (RECON_MAX_SOCKETS): minden vizsgálat, fázis és AI-ügynök ugyanazon osztozik.
+    Eseményhurkonként egy példány (a Semaphore a hurokhoz kötődik)."""
+    loop = asyncio.get_running_loop()
+    sem = _GSEMS.get(loop)
+    if sem is None:
+        sem = _GSEMS[loop] = asyncio.Semaphore(max(1, int(os.getenv("RECON_MAX_SOCKETS", "512"))))
+    return sem
 
 
 def is_public(ip: str) -> bool:
@@ -134,8 +146,7 @@ class Engine:
         self.target_hosts = opts.get("target_hosts") or []         # hostlist mód: megadott domainek (XLS/CSV-import)
         self.target_total = int(opts.get("target_total") or 0)
         self.max_hosts = int(os.getenv("RECON_MAX_HOSTS", "750"))
-        self._gsem = asyncio.Semaphore(int(os.getenv("RECON_MAX_SOCKETS", "512")))
-        self._ip_ports: dict[str, list[int]] = {}
+        self._ip_ports: dict[str, "asyncio.Future[list[int]]"] = {}   # IP -> egyetlen futó/kész portscan (duplikáció ellen)
         self._canceled = False
 
     def _check(self):
@@ -144,6 +155,20 @@ class Engine:
 
     def cancel(self):
         self._canceled = True
+
+    @property
+    def _gsem(self) -> asyncio.Semaphore:
+        return global_sem()
+
+    def _register(self):
+        _ENGINES.setdefault(self.id, set()).add(self)
+
+    def _unregister(self):
+        engs = _ENGINES.get(self.id)
+        if engs is not None:
+            engs.discard(self)
+            if not engs:
+                _ENGINES.pop(self.id, None)
 
     # ============================ PASSZÍV ============================
     async def run_passive(self):
@@ -154,14 +179,16 @@ class Engine:
             await self.run_passive_hosts()
             return
         self.db.set_status(self.id, "running", stage="enumerate", active_status="none")
-        _ENGINES[self.id] = self
+        self._register()
         try:
             async with httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=True) as client:
                 # 1) források + wildcard
                 self.db.set_progress(self.id, "enumerate", 0, 0)
+                src_rep: dict = {}
                 (hosts, ip_hint), wildcard = await asyncio.gather(
-                    sources.gather(self.domain, client),
+                    sources.gather(self.domain, client, report=src_rep),
                     enrich.detect_wildcard(self.domain))
+                self._note_sources(self.domain, src_rep)
                 cand = sorted(h for h in hosts if h == self.domain or h.endswith("." + self.domain))
                 cand = self._drop_subscriber(cand)
                 if len(cand) > self.max_hosts:
@@ -193,13 +220,13 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             self.db.set_status(self.id, "error", error=f"{e.__class__.__name__}: {e}"[:300])
         finally:
-            _ENGINES.pop(self.id, None)
+            self._unregister()
 
     async def run_passive_ips(self):
         """IP / IP-tartomány passzív leltára: minden cél-IP egy host, reverse DNS (PTR) + ASN/ország/org.
         Nincs CT-felsorolás / wildcard / DNS-posture / takeover. Az aktív fázis adja a nyitott portokat."""
         self.db.set_status(self.id, "running", stage="enrich", active_status="none")
-        _ENGINES[self.id] = self
+        self._register()
         try:
             ips = self.target_ips[:self.max_hosts]
             if self.target_total and self.target_total > len(ips):
@@ -223,14 +250,14 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             self.db.set_status(self.id, "error", error=f"{e.__class__.__name__}: {e}"[:300])
         finally:
-            _ENGINES.pop(self.id, None)
+            self._unregister()
 
     async def run_passive_hosts(self):
         """Domain-lista passzív leltára (XLS/CSV-import): minden megadott domaint felold (A/AAAA, PTR/ASN),
         él/nem él. Nincs CT-enumeráció / wildcard / posture / takeover / brute — az aktív és a CVE fázis
         ráhúzható, teljes passzív pedig domainenként külön indítható. A megadott IP-ket is beveszi (ip-host)."""
         self.db.set_status(self.id, "running", stage="resolve", active_status="none")
-        _ENGINES[self.id] = self
+        self._register()
         try:
             hosts = self.target_hosts[:self.max_hosts]
             ips = self.target_ips[:max(0, self.max_hosts - len(hosts))]
@@ -261,14 +288,14 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             self.db.set_status(self.id, "error", error=f"{e.__class__.__name__}: {e}"[:300])
         finally:
-            _ENGINES.pop(self.id, None)
+            self._unregister()
 
     async def run_subdomains(self):
         """Domain-leltár külön fázisa: a betöltött domainekre CT-alapú aldomén-felderítés (sources.gather) +
         wildcard + feloldás + gazdagítás; az ÚJ hostok a leltárhoz adódnak. Cap: RECON_MAX_HOSTS."""
         self.db.set_status(self.id, "done", sub_status="running")
         self.db.set_sub_progress(self.id, "enumerate", 0, 0)
-        _ENGINES[self.id] = self
+        self._register()
         try:
             bases = [b for b in self.target_hosts if b]
             resolved = await self._discover(bases, {"from_sub": True},
@@ -285,7 +312,18 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             self.db.set_status(self.id, "done", sub_status="error", error=f"{e.__class__.__name__}: {e}"[:300])
         finally:
-            _ENGINES.pop(self.id, None)
+            self._unregister()
+
+    def _note_sources(self, base: str, rep: dict) -> None:
+        """A passzív források állapotát a vizsgálathoz (scans.sources + megjegyzés) és az AI-nak (last_sources) adja."""
+        self.last_sources = {**getattr(self, "last_sources", {}), base: rep}
+        try:
+            self.db.set_sources(self.id, base, rep)
+            msg = sources.summarize(rep)
+            if msg:
+                self.db.add_note(self.id, f"{base}: {msg}")
+        except Exception:  # noqa: BLE001  – a jelzés nem akaszthatja meg a felderítést
+            pass
 
     def _drop_subscriber(self, names: list[str]) -> list[str]:
         """Előfizetői PTR-nevek (`*.dsl.pool.<isp>`) kihagyása; a darabszám a `subscriber_skipped`-ben és a note-ban."""
@@ -310,11 +348,14 @@ class Engine:
             async def enum_one(base: str):
                 nonlocal done_b
                 self._check()
+                rep: dict = {}
                 try:   # a sources.gather forrásonként már időkorlátos (crt.sh ~40s), ezért itt nincs külön wait_for
                     (hosts, _hint), wc = await asyncio.gather(
-                        sources.gather(base, client), enrich.detect_wildcard(base))
-                except Exception:  # noqa: BLE001  – forráshiba: ezt a domaint kihagyjuk
+                        sources.gather(base, client, report=rep), enrich.detect_wildcard(base))
+                except Exception:  # noqa: BLE001  – váratlan hiba: ezt a domaint kihagyjuk, de jelezzük
                     hosts, wc = [], []
+                    rep = {"all": {"status": "error", "n": 0, "error": "váratlan hiba"}}
+                self._note_sources(base, rep)
                 wildcards.update(wc)
                 all_cand.add(base)
                 for h in hosts:
@@ -394,7 +435,7 @@ class Engine:
             resolved[ip] = info
             self.db.upsert_host(self.id, ip, {**info, "alive": True, "wildcard": False, "ports": [], "scanned": False})
         names = [t for t in want if t not in ip_set]
-        res2 = await self._resolve_all(names, set(), extra=extra)
+        res2 = await self._resolve_all(names, set(), extra=extra, keep_dead=False)   # az AI csak feloldhatót vesz fel
         for n in names:
             if n not in res2:
                 skipped.append({"target": n, "reason": "does not resolve"})
@@ -406,7 +447,8 @@ class Engine:
                            sum(len(h.get("ports", [])) for h in hosts_now))
         return {"added": sorted(resolved), "skipped": skipped}
 
-    async def _resolve_all(self, hosts: list[str], wildcard: set, extra: dict | None = None) -> dict[str, dict]:
+    async def _resolve_all(self, hosts: list[str], wildcard: set, extra: dict | None = None,
+                           keep_dead: bool = True) -> dict[str, dict]:
         out: dict[str, dict] = {}
         total = len(hosts)
         sem = asyncio.Semaphore(32)
@@ -420,7 +462,7 @@ class Engine:
             done += 1
             if done % 5 == 0 or done == total:
                 self.db.set_progress(self.id, "resolve", done, total)
-            if info:
+            if info and (keep_dead or info["ips"]):
                 if extra:
                     info.update(extra)          # az info-ba kerül, hogy az _enrich visszaíráson is átmenjen
                 is_wild = bool(info["ips"]) and set(info["ips"]).issubset(wildcard) and h != self.domain
@@ -432,25 +474,34 @@ class Engine:
         await asyncio.gather(*(one(h) for h in hosts))
         return out
 
-    async def _resolve(self, host: str) -> dict | None:
+    async def _resolve(self, host: str) -> dict:
+        """Mindig rekordot ad (a fel nem oldott jelölt is „nem élő” host marad). `resolve` = a feloldás állapota:
+        ok | cname_only (csak CNAME, nincs cím) | nxdomain (a név nem létezik) | no_address (létezik, de nincs A/AAAA)
+        | error (a feloldó hibázott / időtúllépés – NEM bizonyíték arra, hogy nincs)."""
         self._check()
         ips: list[str] = []
+        status = "ok"
         try:
             infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
             for info in infos:
                 ip = info[4][0]
                 if ip not in ips:
                     ips.append(ip)
-        except (socket.gaierror, OSError):
-            pass
+        except socket.gaierror as e:
+            status = "nxdomain" if e.errno in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", -5)) else "error"
+        except OSError:
+            status = "error"
         cname = None
         _, cn = await nc.dns_query(host, "CNAME")
         if cn:
             cname = cn[0].rstrip(".")
-        if not ips and not cname:
-            return None
+        if ips:
+            status = "ok"
+        elif cname:
+            status = "cname_only"
         return {"ips": ips, "public_ips": [i for i in ips if is_public(i)], "cname": cname,
-                "v4": [i for i in ips if ":" not in i], "v6": [i for i in ips if ":" in i], "ips_info": []}
+                "v4": [i for i in ips if ":" not in i], "v6": [i for i in ips if ":" in i], "ips_info": [],
+                "resolve": status}
 
     async def _enrich(self, resolved: dict[str, dict]):
         uniq = sorted({ip for i in resolved.values() for ip in i["ips"] if is_public(ip)})
@@ -517,7 +568,7 @@ class Engine:
         only = set(hosts) if hosts is not None else None
         self.db.set_status(self.id, "done", active_status="running")   # a passzív kész marad; az aktív külön állapot
         self.db.set_active_progress(self.id, "scan", 0, 0)
-        _ENGINES[self.id] = self
+        self._register()
         try:
             inv = {h["host"]: h for h in self.db.hosts(self.id)}
             ok = lambda ip, d: scannable(ip, self.allow_private) and (ip_allowed is None or ip_allowed(ip, d))  # noqa: E731
@@ -563,13 +614,17 @@ class Engine:
                             # kvantum-reziliencia minden nyitott TLS-portra (max PQ_MAX_PORTS). Az első
                             # (443 előnyben) a d["pq"], a többi a d["pq"]["others"] listába kerül.
                             port_ip = {p["port"]: p.get("ip") or first for p in ports_out}
-                            tls_open = sorted({p["port"] for p in ports_out if p["port"] in TLS_PORTS},
+                            tls_open = sorted({p["port"] for p in ports_out
+                                              if p["port"] in TLS_PORTS or p["port"] in pqscan.STARTTLS_PORTS
+                                              or pqscan.is_ssh_port(p)},
                                               key=lambda x: (x != 443, x))[:PQ_MAX_PORTS]
                             res_pq = []
                             for tp in tls_open:
                                 async with self._gsem:
                                     try:
-                                        res_pq.append(await pqscan.assess(host, port_ip[tp], tp, timeout=self.ftimeout))
+                                        r_pq = await pqscan.assess_port(host, port_ip[tp], tp, ports_out, timeout=self.ftimeout)
+                                        if r_pq:
+                                            res_pq.append(r_pq)
                                     except Exception:  # noqa: BLE001
                                         pass
                             if res_pq:
@@ -603,7 +658,7 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             self.db.set_status(self.id, "done", active_status="error", error=f"{e.__class__.__name__}: {e}"[:300])
         finally:
-            _ENGINES.pop(self.id, None)
+            self._unregister()
 
     async def _scan_host(self, host: str, ips: list[str]) -> list[dict]:
         """A host MINDEN (legfeljebb MAX_SCAN_IPS) címét szkenneli, IPv4-et és IPv6-ot vegyesen (régen csak ips[0]-t,
@@ -614,9 +669,7 @@ class Engine:
             return []
         where: dict[int, list[str]] = {}
         for ip in ips:
-            if ip not in self._ip_ports:
-                self._ip_ports[ip] = await self._scan_ip(ip)
-            for p in self._ip_ports[ip]:
+            for p in await self._ports_of(ip):
                 where.setdefault(p, []).append(ip)
         out: list[dict] = []
         fsem = asyncio.Semaphore(min(self.pc, 6))
@@ -638,18 +691,29 @@ class Engine:
         out.sort(key=lambda x: x["port"])
         return out
 
-    async def _scan_ip(self, ip: str) -> list[int]:
-        sem = asyncio.Semaphore(self.pc)
-        found: list[int] = []
+    async def _ports_of(self, ip: str) -> list[int]:
+        """Egy IP-t egyszer szkennel akkor is, ha több host osztozik rajta és egyszerre kérik: az első kérés
+        elindítja a feladatot, a többi ugyanarra vár (a gyorsítótár a kész eredmény előtt is létezik)."""
+        fut = self._ip_ports.get(ip)
+        if fut is None:
+            fut = self._ip_ports[ip] = asyncio.ensure_future(self._scan_ip(ip))
+        return await asyncio.shield(fut)
 
-        async def probe(port: int):
-            async with sem, self._gsem:
-                self._check()
-                ok, _ = await nc.tcp_check(ip, port, self.ptimeout)
+    async def _scan_ip(self, ip: str) -> list[int]:
+        """Korlátos munkasor: legfeljebb `pc` dolgozó húz a portlistából (régen portonként egy task: full = 65 535)."""
+        found: list[int] = []
+        it = iter(self.profile)
+
+        async def worker():
+            for port in it:                       # a közös iterátor szálbiztos egy eseményhurkon belül
+                async with self._gsem:
+                    self._check()
+                    ok, _ = await nc.tcp_check(ip, port, self.ptimeout)
                 if ok:
                     found.append(port)
 
-        await asyncio.gather(*(probe(p) for p in self.profile))
+        n = max(1, min(self.pc, len(self.profile)))
+        await asyncio.gather(*(worker() for _ in range(n)))
         return sorted(found)
 
     def _exposed_flags(self, ports_out: list[dict]) -> list[str]:
@@ -715,7 +779,7 @@ class Engine:
         Verzió-alapú, NEM kihasználás (GET-only, fejléc). Nem igényli az aktív portscant."""
         self.db.set_status(self.id, "done", cve_status="running")   # a passzív/aktív állapot marad
         self.db.set_cve_progress(self.id, "cve", 0, 0)
-        _ENGINES[self.id] = self
+        self._register()
         try:
             only = set(hosts) if hosts is not None else None
             inv = {h["host"]: h for h in self.db.hosts(self.id)}
@@ -748,7 +812,7 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             self.db.set_status(self.id, "done", cve_status="error", error=f"{e.__class__.__name__}: {e}"[:300])
         finally:
-            _ENGINES.pop(self.id, None)
+            self._unregister()
 
     async def _intel(self, field: str, found: dict[str, list]) -> None:
         """KEV + EPSS a fázis CVE-s találataira (csak a CVE-azonosító megy ki); hiba esetén kimarad."""
@@ -809,7 +873,7 @@ class Engine:
         elif len(parts) > 2:
             base = ".".join(parts[-2:])
         self.db.set_lookalike(self.id, None, "running", 0, 0)
-        _ENGINES[self.id] = self
+        self._register()
         try:
             res = await lookalike.scan(base, progress=lambda d, t: self.db.set_lookalike(self.id, None, "running", d, t))
             res["finished"] = int(time.time())
@@ -819,7 +883,7 @@ class Engine:
             self.db.set_lookalike(self.id, {"domain": base, "error": f"{e.__class__.__name__}: {e}"[:200]}, "error")
             return None
         finally:
-            _ENGINES.pop(self.id, None)
+            self._unregister()
 
     async def _cve_host(self, client, host: str, d: dict | None = None) -> list[dict]:
         powered, server = "", ""
@@ -849,7 +913,7 @@ class Engine:
         + ismert sebezhető verzió. GET-only, NEM kihasználás; nem igényli az aktív portscant."""
         self.db.set_status(self.id, "done", svc_status="running")   # a passzív/aktív/CVE állapot marad
         self.db.set_svc_progress(self.id, "svc", 0, 0)
-        _ENGINES[self.id] = self
+        self._register()
         try:
             only = set(hosts) if hosts is not None else None
             inv = {h["host"]: h for h in self.db.hosts(self.id)}
@@ -882,7 +946,7 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             self.db.set_status(self.id, "done", svc_status="error", error=f"{e.__class__.__name__}: {e}"[:300])
         finally:
-            _ENGINES.pop(self.id, None)
+            self._unregister()
 
     async def _svc_host(self, client, host: str, d: dict) -> list[dict]:
         open_ports = [p.get("port") for p in (d.get("ports") or []) if p.get("port")]
@@ -904,7 +968,7 @@ class Engine:
         A találatok a host `disco` mezőjébe és – a többi fázissal egységesen – a vuln-megjelenítőbe kerülnek."""
         self.db.set_status(self.id, "done", disco_status="running")
         self.db.set_disco_progress(self.id, "disco", 0, 0)
-        _ENGINES[self.id] = self
+        self._register()
         try:
             only = set(hosts) if hosts is not None else None
             inv = {h["host"]: h for h in self.db.hosts(self.id)}
@@ -942,7 +1006,7 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             self.db.set_status(self.id, "done", disco_status="error", error=f"{e.__class__.__name__}: {e}"[:300])
         finally:
-            _ENGINES.pop(self.id, None)
+            self._unregister()
 
     async def run_seo(self, full: list[str], quick: list[str]):
         """Önálló fázis: SEO / AI-láthatóság a kiválasztott webhelyeken (teljes audit) és a többi jelöltön
@@ -950,7 +1014,7 @@ class Engine:
         self.db.set_status(self.id, "done", seo_status="running")
         total = len(full) + len(quick)
         self.db.set_seo_progress(self.id, "seo", 0, total)
-        _ENGINES[self.id] = self
+        self._register()
         result = {"started": int(time.time()), "sites": [], "quick": [], "ua": seocheck.UA}
         try:
             allow = lambda ip: scannable(ip, self.allow_private)   # noqa: E731
@@ -992,7 +1056,7 @@ class Engine:
             self.db.set_seo(self.id, result)
             self.db.set_status(self.id, "done", seo_status="error", error=f"{e.__class__.__name__}: {e}"[:300])
         finally:
-            _ENGINES.pop(self.id, None)
+            self._unregister()
 
 
 seocheck_errors = (httpx.HTTPError, OSError, ValueError, UnicodeError, asyncio.TimeoutError)
@@ -1063,8 +1127,7 @@ def start_lookalike(db, scan_id: str) -> Engine:
 
 
 def cancel_scan(scan_id: str) -> bool:
-    eng = _ENGINES.get(scan_id)
-    if eng:
+    engs = list(_ENGINES.get(scan_id) or ())
+    for eng in engs:
         eng.cancel()
-        return True
-    return False
+    return bool(engs)

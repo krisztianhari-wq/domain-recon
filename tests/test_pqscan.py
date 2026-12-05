@@ -117,7 +117,7 @@ class DnssecTest(unittest.TestCase):
             def sendto(self, *a): pass
             def recvfrom(self, n): return resp, None
             def close(self): pass
-        with mock.patch.object(nc.socket, "socket", S):
+        with mock.patch.object(nc.socket, "socket", S), mock.patch.object(nc.random, "randint", lambda a, b: 1):
             _, recs = nc._dns_query_sync(name, "DNSKEY", "1.1.1.1", 2.0)
         self.assertEqual(recs, ["256 8 1024"])
 

@@ -39,6 +39,21 @@ def _read_name(buf: bytes, off: int, depth=0):
     return ".".join(labels), off
 
 
+def _reply_ok(data: bytes, tid: int, name: str, qt: int) -> bool:
+    """A válasz a mi kérésünkre válaszol-e: tranzakció-ID, QR-bit, pontosan egy kérdés, ami a mienk (név, típus, osztály)."""
+    try:
+        if len(data) < 12:
+            return False
+        rid, flags, qd = struct.unpack(">HHH", data[:6])
+        if rid != tid or not (flags & 0x8000) or ((flags >> 11) & 0x0F) != 0 or qd != 1:
+            return False
+        rname, off = _read_name(data, 12)
+        rtype, rcls = struct.unpack(">HH", data[off:off + 4])
+        return rname.rstrip(".").lower() == name.rstrip(".").lower() and rtype == qt and rcls == 1
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _recv_tcp(packet: bytes, resolver: str, fam: int, timeout: float) -> bytes:
     """DNS over TCP (2 bájtos hosszelőtag) – a csonkolt (TC) UDP-válasz tartaléka nagy RRset-eknél."""
     s = socket.socket(fam, socket.SOCK_STREAM)
@@ -88,13 +103,25 @@ def _dns_query_sync(name: str, qtype: str, resolver: str, timeout: float):
     fam = socket.AF_INET6 if ":" in resolver else socket.AF_INET
     s = socket.socket(fam, socket.SOCK_DGRAM)
     s.settimeout(timeout)
+    data = b""
     try:
         s.sendto(packet, (resolver, 53))
-        data, _ = s.recvfrom(4096)
+        # idegen forrásból jött vagy hibás (nem a mi kérdésünkre szóló) csomagot eldobunk, és tovább várunk
+        for _ in range(8):
+            d, addr = s.recvfrom(4096)
+            if addr and addr[0] != resolver:
+                continue
+            if _reply_ok(d, tid, name, qt):
+                data = d
+                break
     finally:
         s.close()
+    if not data:
+        raise OSError("érvénytelen DNS-válasz (ID/QR/kérdés nem egyezik)")
     if len(data) >= 3 and (data[2] & 0x02):                    # TC-bit → TCP-tartalék
         data = _recv_tcp(packet, resolver, fam, timeout)
+        if not _reply_ok(data, tid, name, qt):
+            raise OSError("érvénytelen DNS-válasz TCP-n (ID/QR/kérdés nem egyezik)")
     rcode = data[3] & 0x0F
     qd, an = struct.unpack(">HH", data[4:8])
     off = 12

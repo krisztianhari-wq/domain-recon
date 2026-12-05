@@ -96,7 +96,7 @@ class DB:
             "seo_status": "TEXT DEFAULT 'none'", "seo_stage": "TEXT",
             "seo_done": "INTEGER DEFAULT 0", "seo_total": "INTEGER DEFAULT 0", "seo": "TEXT",
             "lk_status": "TEXT DEFAULT 'none'", "lk_done": "INTEGER DEFAULT 0", "lk_total": "INTEGER DEFAULT 0",
-            "lookalike": "TEXT", "ext": "TEXT", "started_by": "TEXT",
+            "lookalike": "TEXT", "ext": "TEXT", "started_by": "TEXT", "sources": "TEXT",
         }
         for col, decl in add.items():
             if col not in have:
@@ -135,6 +135,21 @@ class DB:
 
     def set_note(self, scan_id: str, note: str) -> None:
         self._cx.execute("UPDATE scans SET note=? WHERE id=?", (note, scan_id))
+        self._cx.commit()
+
+    def add_note(self, scan_id: str, note: str) -> None:
+        """Megjegyzés hozzáfűzése (a meglévőt nem írja felül)."""
+        r = self._cx.execute("SELECT note FROM scans WHERE id=?", (scan_id,)).fetchone()
+        old = (r["note"] if r else "") or ""
+        if note and note not in old:
+            self.set_note(scan_id, f"{old} | {note}" if old else note)
+
+    def set_sources(self, scan_id: str, base: str, report: dict) -> None:
+        """Passzív források állapota domainenként: {domain: {forrás: {status, n, error}}} (domainenként felülírva)."""
+        r = self._cx.execute("SELECT sources FROM scans WHERE id=?", (scan_id,)).fetchone()
+        cur = json.loads(r["sources"]) if r and r["sources"] else {}
+        cur[base] = report
+        self._cx.execute("UPDATE scans SET sources=? WHERE id=?", (json.dumps(cur), scan_id))
         self._cx.commit()
 
     def set_progress(self, scan_id: str, stage: str, done: int, total: int) -> None:
@@ -212,6 +227,7 @@ class DB:
         d["seo"] = json.loads(d["seo"]) if d.get("seo") else None
         d["lookalike"] = json.loads(d["lookalike"]) if d.get("lookalike") else None
         d["ext"] = json.loads(d["ext"]) if d.get("ext") else {}
+        d["sources"] = json.loads(d["sources"]) if d.get("sources") else {}
         return d
 
     def recent_scans(self, limit: int = 40) -> list[dict]:

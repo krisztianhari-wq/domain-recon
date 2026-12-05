@@ -112,7 +112,7 @@ class EnginePhaseTest(unittest.TestCase):
         self.assertEqual(h["ai_depth"], 2)
 
     def test_subdomains_phase_still_works(self):
-        async def gather(base, client):
+        async def gather(base, client, **kw):
             return ["a.example.com", "b.other.net"], {}
 
         async def wc(base):
@@ -226,7 +226,7 @@ class DnsProbeTest(unittest.TestCase):
         self.assertEqual(self.env.ctx.host("app.example.org")["ai_depth"], 1)
 
     def test_discover_and_add_hosts_mark_takeover(self):
-        async def gather(base, client):
+        async def gather(base, client, **kw):
             return ["stg.example.com"], {}
 
         async def wc(base):

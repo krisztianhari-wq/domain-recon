@@ -387,6 +387,10 @@ class Agent:
     def _check_finding(self, args: dict) -> str:
         """Kötelező bizonyíték (Krisz, 2026-12-05): a host a leltárban van, minden hivatkozott azonosító létezik ebben
         a futásban, és legalább az egyik hivatkozott eszközhívás érintette ezt a hostot. Hiba → üres helyett az ok."""
+        sev = str(args.get("severity") or "").lower()
+        if sev not in SEVERITIES:
+            return f"unknown severity '{args.get('severity')}' (use one of {', '.join(SEVERITIES)})"
+        args["severity"] = sev
         n = normalize_target(args.get("host") or "")
         if not n:
             return "host is not a valid host name or IP"
