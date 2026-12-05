@@ -10,6 +10,8 @@ from __future__ import annotations
 import ipaddress
 import re
 
+from app.airecon import harness
+
 _CVE = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
 _SEV = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
@@ -86,7 +88,11 @@ def rollup(items: list[dict], hosts: list[dict], per_ip: bool = False) -> list[d
         r["units"] = len(r.pop("_units"))
         r["host"] = r["names"][0] if r["names"] else ""
         out.append(r)
-    out.sort(key=lambda r: (_SEV.get(r.get("severity"), 5), not r.get("kev"), -len(r["names"]), r["host"]))
+    # sorrend: pontszám (kitettség × hatás × bizonyosság × tulajdon × frissesség, KEV/EPSS – airecon/harness.py),
+    # egyenlőségnél súlyosság, KEV, a legtöbb név
+    by_host = {h["host"]: h for h in hosts}
+    out.sort(key=lambda r: (-harness.finding_score(r, by_host.get(r["host"])), _SEV.get(r.get("severity"), 5),
+                            not r.get("kev"), -len(r["names"]), r["host"]))
     return out
 
 

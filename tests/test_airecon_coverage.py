@@ -302,6 +302,10 @@ class BaselineTest(unittest.TestCase):
         kinds = [(e["kind"], e["payload"].get("tool")) for e in Store(self.db).events(run_id)]
         self.assertIn(("tool_call", "dns_email_posture"), kinds)
         self.assertIn(("tool_call", "discover_subdomains"), kinds)
+        # az alapkör fázisonként méri az idejét (7. fázis): a megjegyzésben ott van a bontás
+        notes = [e["payload"]["text"] for e in Store(self.db).events(run_id) if e["kind"] == "note"]
+        self.assertTrue(any("Baseline done" in t and "discovery" in t and "posture" in t and "scan" in t and "lookalike" in t
+                            for t in notes), notes)
         # a lefedettségi mátrix a futás végén befagyott és tárolt
         run_row = Store(self.db).get_run(run_id)
         m = run_row["coverage"]["matrix"]
