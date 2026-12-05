@@ -249,6 +249,9 @@ def _host_clean(h: dict) -> dict:
                            "key_exchange": x.get("kex"), "certificate": x.get("cert"),
                            **{k: x[k] for k in ("proto", "starttls", "browser", "ssh", "note", "advice") if x.get(k)}}
                           for x in _pq_ports(pq)]
+    if h.get("tls"):
+        from . import tlsposture
+        out["tls_posture"] = [tlsposture.compact(x) for x in tlsposture.tls_ports(h)]
     if h.get("tls_sans"):
         out["tls_sans"] = h["tls_sans"]
     return out
@@ -476,6 +479,75 @@ def _pq_lines(h: dict, t: dict) -> list[str]:
     return out
 
 
+# ---- TLS-posture (6b): portonként egy nyers sor ----
+def _tls_lines(h: dict, lang: str = "hu") -> list[str]:
+    """Portonként: max verzió · elavult protokollok · gyenge cipher · FS · lánc · lejárat · HSTS · OCSP · újrahasznosítás."""
+    try:
+        from .tlsposture import tls_ports
+    except Exception:  # noqa: BLE001
+        return []
+    en = lang == "en"
+    xs = tls_ports(h)
+    out = []
+    for x in xs:
+        det = []
+        if x.get("max_version"):
+            det.append(("max " if en else "legfeljebb ") + x["max_version"])
+        old = [k for k, v in (x.get("protocols") or {}).items() if v]
+        if old:
+            det.append(("accepts " if en else "elfogad: ") + ", ".join(old))
+        cs = x.get("cipher") or {}
+        if cs.get("weak"):
+            det.append(("weak ciphers: " if en else "gyenge cipher: ") + ", ".join(w["cipher"] for w in cs["weak"]))
+        if cs.get("forward_secrecy") is False:
+            det.append("no FS" if en else "nincs FS")
+        elif cs.get("forward_secrecy"):
+            det.append("FS")
+        ch, c = x.get("chain") or {}, x.get("cert") or {}
+        if c:
+            if c.get("self_signed"):
+                det.append("self-signed" if en else "önaláírt")
+            elif ch.get("ok") is False:
+                det.append(("chain: " if en else "lánc: ") + str(ch.get("error") or "invalid"))
+            elif ch.get("ok"):
+                det.append("chain OK" if en else "lánc rendben")
+            if c.get("hostname_ok") is False:
+                det.append("hostname mismatch" if en else "hostnév nem egyezik")
+            if c.get("days_left") is not None:
+                d = c["days_left"]
+                det.append((f"expired {-d} d ago" if en else f"{-d} napja lejárt") if d < 0
+                           else (f"expires in {d} d" if en else f"{d} nap múlva jár le"))
+        hs = x.get("hsts")
+        if hs is not None:
+            if hs.get("present"):
+                det.append(f'HSTS {hs.get("max_age")}' + ("+sub" if hs.get("include_subdomains") else "")
+                           + ("+preload" if hs.get("preload") else ""))
+            else:
+                det.append("no HSTS" if en else "nincs HSTS")
+        if x.get("ocsp_stapled") is not None:
+            det.append(("OCSP stapled" if x["ocsp_stapled"] else "no OCSP stapling") if en
+                       else ("OCSP stapled" if x["ocsp_stapled"] else "nincs OCSP-stapling"))
+        if x.get("reuse"):
+            det.append((f'cert shared by {x["reuse"]["hosts"]} hosts' if en
+                        else f'a tanúsítvány {x["reuse"]["hosts"]} hoston szerepel'))
+        pre = f'{x["port"]}: ' if len(xs) > 1 and x.get("port") else ""
+        out.append(pre + (" · ".join(det) if det else "—"))
+    return out
+
+
+def _tls_cell(h: dict, port) -> str:
+    """XLSX-cella egy port TLS-posture-jéhez (rövid, angol)."""
+    try:
+        from .tlsposture import tls_ports
+    except Exception:  # noqa: BLE001
+        return ""
+    for x in tls_ports(h):
+        if x.get("port") == port:
+            ids = [f["id"][4:] for f in x.get("findings") or [] if f.get("severity") != "info"]
+            return (x.get("max_version") or "") + (" · " + ", ".join(ids) if ids else " · ok")
+    return ""
+
+
 def _pq_advice(h: dict, lang: str) -> list[str]:
     """Egyedi javítási útmutató-szövegek a host PQ-leleteihez (portonként nem ismétel)."""
     try:
@@ -608,6 +680,15 @@ def _host_md(h: dict) -> str:
         _adv = _pq_advice(h, "hu")
         if _adv:
             lines.append("**Javítás:** " + " ".join(_adv) + " (KEMtrail FINDINGS: https://github.com/Nextron-Labs/KEMtrail/blob/main/docs/FINDINGS.md)")
+    # TLS-posture (6b)
+    tll = _tls_lines(h, "hu")
+    if tll:
+        lines.append("")
+        if len(tll) == 1:
+            lines.append(f"**TLS-posture:** {tll[0]}")
+        else:
+            lines.append("**TLS-posture:**")
+            lines += [f"- {x}" for x in tll]
     # takeover
     if h.get("takeover") and h["takeover"].get("service"):
         t = h["takeover"]
@@ -787,8 +868,8 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
 # Semleges paletta: sötét kékeszöld fejléc, cián akcentcsík, halvány host-sávozás.
 _DARK, _ACCENT, _PALE = "0E2733", "0B8FA0", "E7F2F6"
 _X_HEADERS = ["Host", "Alive", "IP Address(es)", "CNAME", "Port", "Service",
-              "HTTP Status", "Server", "Page Title", "TLS CN", "Banner", "PQ (TLS)"]
-_X_WIDTHS = [39, 8, 49, 39, 8, 14, 13, 34, 34, 32, 37, 30]
+              "HTTP Status", "Server", "Page Title", "TLS CN", "Banner", "PQ (TLS)", "TLS posture"]
+_X_WIDTHS = [39, 8, 49, 39, 8, 14, 13, 34, 34, 32, 37, 30, 34]
 _X_LAST = chr(64 + len(_X_HEADERS))          # utolsó oszlop betűje (L)
 _X_CENTER = {2, 5, 7}
 _X_NUM = {5, 7}
@@ -814,7 +895,7 @@ def _x_rows(hosts: list[dict]) -> list[list]:
         cname = h.get("cname") or ""
         ports = h.get("ports") or []
         if not ports:
-            out.append([h["host"], alive, ips, cname, "", "", "", "", "", "", "", ""])
+            out.append([h["host"], alive, ips, cname, "", "", "", "", "", "", "", "", ""])
             continue
         pqp = {x.get("port"): x for x in _pq_ports(h.get("pq"))}
         for p in ports:
@@ -822,7 +903,8 @@ def _x_rows(hosts: list[dict]) -> list[list]:
             tls = p.get("tls") or {}
             out.append([h["host"], alive, ips, cname, p["port"], p.get("name", ""),
                         http.get("status", ""), http.get("server", ""), http.get("title", ""),
-                        tls.get("cn", ""), (p.get("banner") or "")[:200], _pq_cell(pqp.get(p["port"]))])
+                        tls.get("cn", ""), (p.get("banner") or "")[:200], _pq_cell(pqp.get(p["port"])),
+                        _tls_cell(h, p["port"])])
     return out
 
 
@@ -1067,6 +1149,9 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
     _find_list(h.get("disco") or [], t["disco_sec"])
     if h.get("exposed_flags"):
         out.append(f'<p><b>{t["exposed_svc"]}:</b> ' + E(", ".join(h["exposed_flags"])) + "</p>")
+    _tl = _tls_lines(h, "en" if t is _RT["en"] else "hu")
+    if _tl:
+        out.append('<p><b>TLS posture:</b> ' + "<br>".join(E(x) for x in _tl) + "</p>")
     pql = _pq_lines(h, t)
     if pql:
         out.append(f'<p><b>{t["pq"]}:</b> ' + "<br>".join(E(x) for x in pql) + "</p>")
@@ -1393,6 +1478,9 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
                                         f'{E(str(v.get("product","")))}{ver} — {E(_fl(v, lang, "title"))}{cveid}{ev}', S["find"]))
             if h.get("exposed_flags"):
                 fl.append(Paragraph(f'<b>{t["exposed_svc"]}:</b> {E(", ".join(h["exposed_flags"]))}', S["n"]))
+            _tl = _tls_lines(h, "en" if t is _RT["en"] else "hu")
+            if _tl:
+                fl.append(Paragraph('<b>TLS posture:</b> ' + "<br/>".join(E(x) for x in _tl), S["n"]))
             pql = _pq_lines(h, t)
             if pql:
                 fl.append(Paragraph(f'<b>{t["pq"]}:</b> ' + "<br/>".join(E(x) for x in pql), S["n"]))

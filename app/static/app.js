@@ -785,6 +785,43 @@ const PQ_ADVICE = {
   undecided: {hu: "A próba nem döntött el: WAF/IPS/terheléselosztó dobhatta a nagyobb (hibrid) ClientHello-t. Ellenőrizd a köztes eszközt, majd mérd újra.", en: "Inconclusive: a WAF/IPS/load balancer may drop the larger (hybrid) ClientHello. Check the middlebox and re-measure."},
   weak_cert: {hu: "Cseréld a tanúsítványt (RSA ≥ 2048 bit vagy ECDSA, SHA-256+ aláírás).", en: "Replace the certificate (RSA ≥ 2048 bit or ECDSA, SHA-256+ signature)."},
   ssh_no_pq: {hu: "Frissíts OpenSSH ≥ 9.0-ra (sntrup761x25519) vagy ≥ 9.9-re (mlkem768x25519-sha256), és tedd a KexAlgorithms elejére.", en: "Upgrade to OpenSSH ≥ 9.0 (sntrup761x25519) or ≥ 9.9 (mlkem768x25519-sha256) and put it first in KexAlgorithms."}};
+// ---- TLS-posture (6b): protokoll, cipher, lánc, lejárat, HSTS, OCSP, újrahasznosítás – portonként egy sor ----
+function tlsBlock(h) {
+  const t0 = h.tls;
+  if (!t0 || !t0.v) return "";
+  const hu = L().startsWith("hu");
+  const all = [t0, ...(t0.others || [])].filter(x => x && x.v);
+  const rows = all.map(x => {
+    const bad = [], tags = [];
+    const c = x.cert || {}, ch = x.chain || {}, cs = x.cipher || {};
+    if (x.max_version) tags.push(esc((hu ? "legfeljebb " : "max ") + x.max_version));
+    const old = Object.entries(x.protocols || {}).filter(([, v]) => v).map(([k]) => k);
+    if (old.length) bad.push((hu ? "elfogad: " : "accepts: ") + old.join(", "));
+    if ((cs.weak || []).length) bad.push((hu ? "gyenge cipher: " : "weak cipher: ") + cs.weak.map(w => w.cipher).join(", "));
+    if (cs.forward_secrecy === false) bad.push(hu ? "nincs FS" : "no FS");
+    else if (cs.forward_secrecy) tags.push("FS");
+    if (c.self_signed) bad.push(hu ? "önaláírt" : "self-signed");
+    else if (ch.ok === false && ch.error) bad.push((hu ? "lánc: " : "chain: ") + ch.error);
+    else if (ch.ok && c.key_alg) tags.push(hu ? "lánc rendben" : "chain OK");
+    if (c.hostname_ok === false) bad.push(hu ? "hostnév nem egyezik" : "hostname mismatch");
+    if (c.days_left != null) {
+      const d = c.days_left;
+      (d < 30 ? bad : tags).push(d < 0 ? (hu ? `${-d} napja lejárt` : `expired ${-d} d ago`) : (hu ? `${d} nap múlva jár le` : `expires in ${d} d`));
+    }
+    if (x.hsts) {
+      if (x.hsts.present) tags.push(`HSTS ${x.hsts.max_age ?? "?"}${x.hsts.include_subdomains ? "+sub" : ""}${x.hsts.preload ? "+preload" : ""}`);
+      else bad.push(hu ? "nincs HSTS" : "no HSTS");
+    }
+    if (x.ocsp_stapled === true) tags.push("OCSP stapling");
+    else if (x.ocsp_stapled === false) tags.push(hu ? "nincs OCSP-stapling" : "no OCSP stapling");
+    if (x.reuse) tags.push(hu ? `tanúsítvány ${x.reuse.hosts} hoston` : `cert on ${x.reuse.hosts} hosts`);
+    const port = all.length > 1 && x.port ? `<span class="tag">${esc(String(x.port))}</span> ` : "";
+    const st = x.starttls ? `<span class="tag">STARTTLS ${esc(x.starttls.toUpperCase())}</span> ` : "";
+    return `${port}${st}${bad.map(b => `<span class="bdg warn">${esc(b)}</span>`).join(" ")} ${tags.map(g => `<span class="tag">${g}</span>`).join(" ")}`;
+  });
+  return `<div class="kv"><b>${hu ? "TLS-posture" : "TLS posture"}:</b> ${rows.join("<br>")}</div>`;
+}
+
 function pqBlock(pq) {
   // portonként egy sor: az első (443 előnyben) + pq.others
   const lang = L().startsWith("hu") ? "hu" : "en";
@@ -884,7 +921,7 @@ function renderDetail(h) {
   const vuln = (h.vuln && h.vuln.length) ? `<div class="kv"><b>${t("d_vuln")}:</b> ${h.vuln.map(v => `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}</span>`).join(" ")}</div>` : "";
   const cve = cveBlock(h);
   const svc = svcBlock(h);
-  const pq = h.pq && h.pq.kex ? pqBlock(h.pq) : "";
+  const pq = (h.pq && h.pq.kex ? pqBlock(h.pq) : "") + tlsBlock(h);
   const sans = (h.tls_sans && h.tls_sans.length) ? `<div class="kv"><b>${t("d_sans")}:</b> ${h.tls_sans.map(s => `<span class="tag san">${esc(s)}</span>`).join(" ")}</div>` : "";
 
   let portsTbl = "";
