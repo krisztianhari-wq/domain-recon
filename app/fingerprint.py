@@ -43,6 +43,11 @@ async def grab_banner(ip: str, port: int, timeout: float = 3.0) -> str | None:
             pass
 
 
+# CDN/WAF-felismeréshez (app/edge.py) eltárolt válaszfejlécek
+_EDGE_HDR = ("cf-ray", "cf-cache-status", "x-amz-cf-id", "x-amz-cf-pop", "x-akamai-transformed", "x-akamai-request-id",
+             "x-fastly-request-id", "x-served-by", "x-sucuri-id", "x-sucuri-cache", "x-iinfo", "x-cdn", "x-azure-ref", "via")
+
+
 async def probe_http(host: str, ip: str, port: int, tls: bool, timeout: float = 6.0) -> dict | None:
     """HTTP(S) próba az IP-n, a hostnév Host-fejléccel (vhost). -> {status, server, title} vagy None."""
     scheme = "https" if tls else "http"
@@ -101,7 +106,9 @@ async def probe_http(host: str, ip: str, port: int, tls: bool, timeout: float = 
             "powered_by": headers.get("x-powered-by"), "tech": tech,
             # a SEO-jelöltszűréshez: hova irányít, és HTML-e a válasz
             "location": (headers.get("location") or "")[:300] or None,
-            "ctype": (headers.get("content-type") or "").split(";")[0].strip().lower()[:80] or None}
+            "ctype": (headers.get("content-type") or "").split(";")[0].strip().lower()[:80] or None,
+            # CDN/WAF-felismeréshez (app/edge.py): a válaszfejlécek kis, rögzített részhalmaza
+            "edge_hdr": {k: headers[k][:120] for k in _EDGE_HDR if k in headers} or None}
 
 
 async def probe_tls(host: str, ip: str, port: int, timeout: float = 6.0) -> dict | None:

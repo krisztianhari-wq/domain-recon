@@ -339,7 +339,7 @@ function renderExt(s) {
   $("#extcard").classList.toggle("hide", !passiveDone || s.status === "error" || (s.opts || {}).target_kind === "ip");
   const ext = s.ext || {};
   $("#ext-brandefense").classList.toggle("hide", !BD_ON);
-  ["related", "code", "cloud", "brandefense"].forEach(k => {
+  ["related", "code", "cloud", "edge", "api", "brandefense"].forEach(k => {
     const run = (ext[k] || {}).status === "running";
     const b = $("#ext-" + k);
     b.disabled = run;
@@ -358,10 +358,11 @@ function renderExt(s) {
     html += `<h3 class="exth">${esc(t("ext_code"))} · ${code.total_count}</h3>`
       + (code.hosts_found.length ? `<p class="sub">${esc(t("ext_hosts"))}: ${code.hosts_found.slice(0, 60).map(h => `<span class="tag">${esc(h)}</span>`).join(" ")}</p>` : "")
       + (code.items.length ? `<div class="tablewrap"><table><tr><th>Repo</th><th>${esc(t("ext_path"))}</th><th>${esc(t("ext_secrets"))}</th></tr>`
-      + code.items.slice(0, 40).map(i => `<tr><td class="m">${esc(i.repo)}${i.own_org ? ` <span class="bdg good">org</span>` : ""}</td>
-        <td class="m"><a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.path)}</a></td>
+      + code.items.slice(0, 40).map(i => `<tr><td class="m"><span class="tag">${esc(i.provider || "github")}</span> ${esc(i.repo)}${i.own_org ? ` <span class="bdg good">org</span>` : ""}</td>
+        <td class="m"><a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.path || (i.match === "repo-name" ? t("ext_repo_name") : i.repo))}</a></td>
         <td class="m">${i.secrets.length ? i.secrets.map(x => `<span class="bdg bad">${esc(x)}</span>`).join(" ") : "—"}</td></tr>`).join("")
-      + `</table></div>` : "") + `<p class="sub">${esc(code.note)}</p>`;
+      + `</table></div>` : "") + `<p class="sub">${(code.sources || []).map(s => esc(s.provider + ": " + s.status + (s.error ? " (" + s.error + ")" : ""))).join(" · ")}</p>`
+      + `<p class="sub">${esc(code.note)}</p>`;
   }
   const cl = (ext.cloud || {}).result;
   if (cl) {
@@ -370,6 +371,26 @@ function renderExt(s) {
         + cl.found.map(f => `<tr><td class="m">${esc(f.provider)}</td><td class="m">${esc(f.name)}</td><td class="m">${f.state === "public-listable"
           ? `<span class="bdg bad">${esc(t("ext_listable"))}${f.objects_listed != null ? " · " + f.objects_listed : ""}</span>` : esc(f.state)}</td></tr>`).join("") + "</table></div>" : "")
       + `<p class="sub">${esc(cl.note)}</p>`;
+  }
+  const ap = (ext.api || {}).result;
+  if (ap) {
+    html += `<h3 class="exth">${esc(t("ext_api"))} · ${ap.hosts_with_api} / ${ap.checked}</h3>`
+      + `<p class="sub">${esc(t("ext_api_sum", ap.endpoints_total, ap.write_ops_total, ap.unauth_write_ops_total))}</p>`
+      + (ap.hosts.length ? `<div class="tablewrap"><table><tr><th>Host</th><th>${esc(t("ext_api_surface"))}</th><th>${esc(t("ext_api_auth"))}</th></tr>`
+        + ap.hosts.map(r => `<tr><td class="m">${esc(r.host)}</td><td class="m">${[
+            r.openapi ? `OpenAPI ${esc(r.openapi.path)} · ${r.openapi.paths}/${r.openapi.write_ops}` : "", r.graphql ? `GraphQL ${esc(r.graphql.path)}` : "",
+            r.oidc ? "OIDC" : "", r.jwks ? "JWKS" : "", r.sourcemap ? "source map" : ""].filter(Boolean).map(x => `<span class="tag">${x}</span>`).join(" ")}</td>
+          <td class="m">${(r.auth_signals || []).map(esc).join("<br>") || "—"}${r.unauth_write_ops ? ` <span class="bdg bad">${r.unauth_write_ops}</span>` : ""}</td></tr>`).join("") + "</table></div>" : "")
+      + `<p class="sub">${esc(ap.note)}</p>`;
+  }
+  const ed = (ext.edge || {}).result;
+  if (ed) {
+    html += `<h3 class="exth">${esc(t("ext_edge"))} · ${ed.edge_hosts}</h3>`
+      + `<div class="extlist">${Object.entries(ed.providers).map(([k, v]) => `<span class="tag">${esc(k)} · ${v}</span>`).join(" ")}</div>`
+      + (ed.origin_candidates.length ? `<div class="tablewrap"><table><tr><th>⚑ ${esc(t("ext_origin"))}</th><th>${esc(t("ext_edge_host"))}</th><th>${esc(t("ext_signals"))}</th><th>${esc(t("ext_scope"))}</th></tr>`
+        + ed.origin_candidates.map(c => `<tr><td class="m">${esc(c.candidate)} <span class="muted">${esc((c.ips || []).join(", "))}</span></td><td class="m">${esc(c.edge_host)} <span class="muted">(${esc(c.provider)})</span></td>
+          <td class="m">${c.signals.map(x => `<span class="tag">${esc(x)}</span>`).join(" ")}</td><td class="m">${esc(c.scope || "—")}</td></tr>`).join("") + "</table></div>" : "")
+      + `<p class="sub">${esc(ed.note)}</p>`;
   }
   const bd = (ext.brandefense || {}).result;
   if (bd) {
@@ -384,7 +405,7 @@ function renderExt(s) {
           + `<p class="sub">${esc(t("bd_by_type"))}: ${cnt(inc.by_type)}</p><p class="sub">${esc(t("bd_by_status"))}: ${cnt(inc.by_status)}</p>`
           + `<p class="sub">${esc(t("bd_inc_note"))}</p>`);
   }
-  ["related", "code", "cloud", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
+  ["related", "code", "cloud", "edge", "api", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
   $("#extres").innerHTML = html;
 }
 
@@ -561,6 +582,10 @@ function hasSvc(h) { return !!(h.svc && h.svc.length); }
 function svcNotable(h) { return !!(h.svc && h.svc.some(x => ["critical", "high"].includes(x.severity))); }
 function discoNotable(h) { return !!(h.disco && h.disco.some(x => ["critical", "high", "medium"].includes(x.severity))); }
 function isExposed(h) { return !!((h.exposed_flags && h.exposed_flags.length) || (h.vuln && h.vuln.length) || (h.cve && h.cve.length) || svcNotable(h) || discoNotable(h)); }
+function tkLabel(tk) {
+  if (!tk.status) return tk.confirmed ? t("confirmed") : t("suspected");
+  return tk.status.replace(/_/g, " ");
+}
 function hasTakeover(h) { return h.takeover && h.takeover.service; }
 
 function renderStats() {
@@ -682,8 +707,9 @@ function renderPosture(s) {
   renderMailPosture(p);
   const wc = s.wildcard || [];
   const note = $("#wildcardnote");
-  note.textContent = wc.length ? t("wildcard_warn", wc.join(", ")) : "";
-  note.classList.toggle("hide", !wc.length);
+  const dg = (p.delegation || []).map(d => `${d.kind.toUpperCase()} ${d.target} (${d.status.replace(/_/g, " ")})`).join("; ");
+  note.textContent = (wc.length ? t("wildcard_warn", wc.join(", ")) : "") + (dg ? (wc.length ? " · " : "") + "NS/MX takeover: " + dg : "");
+  note.classList.toggle("hide", !(wc.length || dg));
 }
 
 function matchFilter(h, q) {
@@ -738,7 +764,7 @@ function worstVuln(h) {
 }
 function badges(h) {
   let b = "";
-  if (hasTakeover(h)) { const st = h.takeover.confirmed ? t("confirmed") : t("suspected"); b += `<span class="bdg bad" data-tip="${esc(explainRec("takeover"))}">takeover: ${esc(h.takeover.service)} (${st})</span>`; }
+  if (hasTakeover(h)) { const st = tkLabel(h.takeover); b += `<span class="bdg bad" data-tip="${esc(explainRec("takeover"))}">takeover: ${esc(h.takeover.service)} (${st})</span>`; }
   (h.cve || []).forEach(v => { const c = cvex(v); b += `<span class="bdg ${SEVCLS[v.severity] || "bad"}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}${c}</span>`; });
   (h.vuln || []).forEach(v => { b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}</span>`; });
   (h.svc || []).forEach(v => { const c = cvex(v); const vs = v.version ? " " + esc(v.version) : ""; b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.product)}${vs}${c}</span>`; });
@@ -850,7 +876,7 @@ function renderDetail(h) {
     + "</table></div>" : (h.ips || []).length ? `<div class="kv"><b>${t("d_ips")}:</b> ${esc(h.ips.join(", "))}</div>` : "";
 
   const tk = hasTakeover(h) ? `<div class="kv" data-tip="${esc(explainRec("takeover"))}"><b>${t("d_takeover")}:</b>
-     ${esc(h.takeover.service)} → ${esc(h.takeover.cname)} · ${h.takeover.confirmed ? t("confirmed") : t("suspected")}</div>` : "";
+     ${esc(h.takeover.service)} → ${esc(h.takeover.cname)} · ${tkLabel(h.takeover)}${h.takeover.evidence ? " · " + esc(h.takeover.evidence) : ""}</div>` : "";
   const tech = (h.tech && h.tech.length) ? `<div class="kv"><b>${t("d_tech")}:</b> ${h.tech.map(x => `<span class="tag">${esc(x)}</span>`).join(" ")}</div>` : "";
   const fav = (h.favicon && h.favicon.hash != null) ? `<div class="kv" data-tip="${esc(explainRec("favicon"))}"><b>Favicon hash:</b> <code>${esc(h.favicon.hash)}</code>
      · <a href="https://www.shodan.io/search?query=${encodeURIComponent("http.favicon.hash:" + h.favicon.hash)}" target="_blank" rel="noopener noreferrer">Shodan</a></div>` : "";
@@ -960,7 +986,7 @@ $("#cvego").addEventListener("click", startCve);
 $("#svcgo").addEventListener("click", startSvc);
 $("#discogo").addEventListener("click", startDisco);
 $("#lkgo").addEventListener("click", startLookalike);
-["related", "code", "cloud", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
+["related", "code", "cloud", "edge", "api", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
 $("#seogo").addEventListener("click", startSeo);
 $("#seoadd").addEventListener("click", addSeoUrl);
 $("#seourl").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addSeoUrl(); } });

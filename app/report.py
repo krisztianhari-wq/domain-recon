@@ -319,11 +319,25 @@ def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
         out.append(("Public code (GitHub)" if en else "Nyilvános kód (GitHub)") + f": {g['total_count']} "
                    + ("hits" if en else "találat") + f"; {len(g['hosts_found'])} " + ("hostnames" if en else "hostnév")
                    + f"; {len(sec)} " + ("files with masked secret patterns" if en else "fájlban maszkolt titok-minta")
-                   + (": " + ", ".join(f"{i['repo']}/{i['path']}" for i in sec[:8]) if sec else ""))
+                   + (": " + ", ".join(f"{i['repo']}/{i['path']}" for i in sec[:8]) if sec else "")
+                   + ("" if not g.get("sources") else " [" + ", ".join(
+                       f"{s['provider']}: {s['status']}" for s in g["sources"]) + "]"))
     r = (ext.get("related") or {}).get("result")
     if r:
         out.append(("Related domains" if en else "Kapcsolódó domainek") + f" ({len(r['candidates'])}): "
                    + (", ".join(x["domain"] for x in r["candidates"][:40]) or "—"))
+    a = (ext.get("api") or {}).get("result")
+    if a:
+        out.append(("API inventory" if en else "API-leltár") + f" ({a['hosts_with_api']} " + ("hosts" if en else "host") + f", {a['endpoints_total']} "
+                   + ("endpoints" if en else "végpont") + f", {a['write_ops_total']} " + ("write ops" if en else "írási művelet")
+                   + f", {a['unauth_write_ops_total']} " + ("without auth" if en else "hitelesítés nélkül") + "): "
+                   + "; ".join(f"{r['host']} [{', '.join(r['auth_signals']) or '—'}]" for r in a["hosts"][:15]))
+    e = (ext.get("edge") or {}).get("result")
+    if e:
+        out.append("CDN/WAF" + f" ({e['edge_hosts']}): " + (", ".join(f"{k} {v}" for k, v in e["providers"].items()) or "—")
+                   + ("; ⚑ " + ("possible origin servers (review, not proof): " if en else "lehetséges eredeti szerverek (ellenőrizendő, nem bizonyíték): ")
+                      + ", ".join(f"{c['candidate']} ← {c['edge_host']} [{'+'.join(c['signals'])}]" for c in e["origin_candidates"][:15])
+                      if e["origin_candidates"] else ""))
     b = (ext.get("brandefense") or {}).get("result")
     if b:
         live = [h["host"] for h in b["hosts"] if h.get("state") != "no-dns"]
@@ -527,6 +541,22 @@ def _mail_lines(p: dict, lang: str = "hu") -> list[tuple[str, str, str]]:
     return out
 
 
+def _tk_txt(t: dict, lang: str = "hu") -> str:
+    """A takeover-állapot szövege (status mezővel az új, ahol nincs, a régi confirmed/suspected)."""
+    st = t.get("status")
+    if not st:
+        return ("confirmed" if lang == "en" else "megerősítve") if t.get("confirmed") else ("suspected" if lang == "en" else "gyanús")
+    hu = {"likely_claimable": "valószínűleg lefoglalható", "provider_error_page": "szolgáltatói hibaoldal",
+          "dangling": "lógó CNAME", "not_claimable": "nem lefoglalható", "inconclusive": "nem eldönthető"}
+    return st.replace("_", " ") if lang == "en" else hu.get(st, st)
+
+
+def _deleg_txt(p: dict, lang: str = "hu") -> str:
+    """NS/MX-takeover jelzések (csak ha vannak): `kind:cél (állapot)`."""
+    items = [f"{d['kind'].upper()} {d['target']} ({_tk_txt(d, lang)})" for d in (p.get("delegation") or [])]
+    return "; ".join(items)
+
+
 def _dnssec_txt(p: dict, lang: str = "hu") -> str:
     """„✓ van — KSK ECDSAP256SHA256, ZSK RSASHA256 1024 ⚠ gyenge” – a DNSSEC-algoritmusokkal."""
     en = lang == "en"
@@ -583,7 +613,7 @@ def _host_md(h: dict) -> str:
         t = h["takeover"]
         lines.append("")
         lines.append(f"**Lehetséges takeover:** {t['service']} → {t.get('cname','')} "
-                     f"({'megerősítve' if t.get('confirmed') else 'gyanús'})")
+                     f"({_tk_txt(t)})" + (f" — {t['evidence']}" if t.get("evidence") else ""))
     # kitettség
     if h.get("exposed_flags"):
         lines.append("")
@@ -697,6 +727,8 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
     L.append(f"- **NS:** " + (", ".join(p["ns"]) if p.get("ns") else "—"))
     L.append(f"- **MTA-STS:** {ok(p.get('mta_sts'))} · **TLS-RPT:** {ok(p.get('tls_rpt'))} · **BIMI:** {ok(p.get('bimi'))}")
     L.append(f"- **DNSSEC:** {_dnssec_txt(p, 'hu')}")
+    if p.get("delegation"):
+        L.append(f"- **NS/MX takeover-gyanú:** {_deleg_txt(p)}")
     ml = _mail_lines(p, "hu")
     if ml:
         L.append("")
@@ -1022,7 +1054,7 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
     if h.get("takeover") and h["takeover"].get("service"):
         tk = h["takeover"]
         out.append(f'<p class="warn"><b>{t["takeover"]}:</b> {E(tk["service"])} → {E(tk.get("cname",""))} '
-                   f'({t["confirmed"] if tk.get("confirmed") else t["suspected"]})</p>')
+                   f'({E(_tk_txt(tk, lang))})</p>')
     _find_list(ver_cves, t["cve_ver"])
     _find_list(fp_cves, t["cve_fp"])
     _find_list(h.get("vuln") or [], t["vuln"])
@@ -1103,7 +1135,8 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
                    f'<li>MX: {E(", ".join(p.get("mx") or [])) or t["none"]}</li>'
                    f'<li>NS: {E(", ".join(p.get("ns") or [])) or "—"}</li>'
                    f'<li>MTA-STS: {ok(p.get("mta_sts"))}</li><li>TLS-RPT: {ok(p.get("tls_rpt"))}</li>'
-                   f'<li>BIMI: {ok(p.get("bimi"))}</li><li>DNSSEC: {E(_dnssec_txt(p, lang))}</li></ul>')
+                   f'<li>BIMI: {ok(p.get("bimi"))}</li><li>DNSSEC: {E(_dnssec_txt(p, lang))}</li>'
+                   + (f'<li class="warn">NS/MX takeover: {E(_deleg_txt(p, lang))}</li>' if p.get("delegation") else "") + '</ul>')
         ml = _mail_lines(p, lang)
         if ml:
             posture += (f'<h3>{"E-mail and DNS: policy assessment" if lang == "en" else "E-mail és DNS: tartalmi értékelés"}</h3>'

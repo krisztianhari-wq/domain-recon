@@ -38,6 +38,9 @@ from . import lookalike
 from . import probe_services
 from . import pqscan
 from . import seocheck
+from . import takeover
+from . import edge
+from . import apiinv
 from . import sources
 from . import oidccheck, pin, vulncheck
 from .ports import EXPECTED_WEB, TLS_PORTS, resolve_profile, svc
@@ -206,10 +209,11 @@ class Engine:
                 # 4) domain-posture (apex)
                 self.db.set_progress(self.id, "posture", 0, 1)
                 posture = await enrich.domain_posture(self.domain)
+                posture["delegation"] = await takeover.delegation_check(self.domain, posture)
                 self.db.set_posture(self.id, posture)
 
                 # 5) takeover-gyanú (DNS-alapú)
-                self._mark_takeover(resolved, wildcard)
+                await self._mark_takeover(resolved, wildcard)
 
                 live = sum(1 for i in resolved.values() if i["ips"])
                 self.db.set_counts(self.id, len(cand), live, 0)
@@ -379,7 +383,7 @@ class Engine:
         progress("resolve", 0, len(new))
         resolved = await self._resolve_all(new, wildcards, extra=extra)   # új hostok megjelölése
         await self._enrich(resolved)
-        self._mark_takeover(resolved, wildcards)   # mint a passzív fázisban (AI Recon / aldomén-fázis is)
+        await self._mark_takeover(resolved, wildcards)   # mint a passzív fázisban (AI Recon / aldomén-fázis is)
         return resolved
 
     async def probe_names(self, base: str, extra: dict | None = None) -> dict:
@@ -441,7 +445,7 @@ class Engine:
                 skipped.append({"target": n, "reason": "does not resolve"})
         resolved.update(res2)
         await self._enrich(resolved)
-        self._mark_takeover(res2, set())
+        await self._mark_takeover(res2, set())
         hosts_now = self.db.hosts(self.id)
         self.db.set_counts(self.id, len(hosts_now), sum(1 for h in hosts_now if h.get("alive")),
                            sum(len(h.get("ports", [])) for h in hosts_now))
@@ -549,14 +553,12 @@ class Engine:
                     await asyncio.sleep(0.5)
             await asyncio.gather(*(one(ip) for ip in ips))
 
-    def _mark_takeover(self, resolved: dict[str, dict], wildcard: set):
+    async def _mark_takeover(self, resolved: dict[str, dict], wildcard: set):
+        """Passzív (DNS-alapú) takeover-értékelés szolgáltatónkénti szabállyal (`app/takeover.py`)."""
         for h, info in resolved.items():
-            cand = enrich.takeover_candidate(info.get("cname"))
-            if cand:
-                svc_name, cn = cand
-                # gyanús, ha nem old fel (lógó), vagy ismert ujjlenyomatú szolgáltatás
-                dangling = not info["ips"]
-                info["takeover"] = {"service": svc_name, "cname": cn, "dangling": dangling, "confirmed": None}
+            t = await takeover.assess_cname(info.get("cname"), info)
+            if t:
+                info["takeover"] = t
                 rec = {k: v for k, v in info.items()}
                 rec.update(alive=bool(info["ips"]), ports=info.get("ports", []), scanned=False)
                 self.db.upsert_host(self.id, h, rec)
@@ -730,23 +732,56 @@ class Engine:
         return flags
 
     async def _confirm_takeover(self, client, host: str, d: dict):
+        """Aktív megerősítés: GET a hosztra, a válasz a szolgáltató hibaoldalával vet össze (`takeover.classify`)."""
         t = d.get("takeover")
         if not t or not t.get("service"):
             return
-        fpat = enrich.takeover_fingerprint(t["service"])
+        rule = takeover.rule_for(t.get("cname"))
+        if not rule:
+            return
+        http = None
         try:
             for scheme in ("https", "http"):
                 r = await client.get(f"{scheme}://{host}/", timeout=8)
-                body = r.text[:20000]
-                if fpat and fpat.lower() in body.lower():
-                    t["confirmed"] = True
-                    d["takeover"] = t
-                    return
+                http = {"status": r.status_code, "body": r.text[:20000]}
+                if any(p.lower() in http["body"].lower() for p in rule["fp"]):
+                    break
         except Exception:  # noqa: BLE001
             pass
-        if t.get("dangling"):
-            t["confirmed"] = None  # lógó, de HTTP-vel nem erősítve
-        d["takeover"] = t
+        nx = await takeover.target_nxdomain(t["cname"])
+        status, ev = takeover.classify(rule, nx, http)
+        d["takeover"] = takeover.verdict_dict(rule, t["cname"], status, ev, dangling=bool(t.get("dangling")) or bool(nx))
+
+    async def api_inventory(self, hosts: list[str] | None = None) -> dict:
+        """API-leltár (`app/apiinv.py`): az élő hostok nyilvános API-felülete, csak GET (SSRF-védett kliens)."""
+        only = set(hosts) if hosts is not None else None
+        inv = [h for h in self.db.hosts(self.id) if only is None or h["host"] in only]
+        async with pin.pinned_client(lambda ip: scannable(ip, self.allow_private), headers={"User-Agent": UA},
+                                     follow_redirects=False, verify=False) as client:
+            return await apiinv.collect(client, inv, timeout=self.ftimeout, sem=asyncio.Semaphore(max(self.hc, LIGHT_HOSTS)))
+
+    async def verify_takeover(self, hosts: list[str]) -> list[dict]:
+        """Önálló takeover-ellenőrzés a megadott hostokra (AI Recon `takeover_verify`): DNS + egy GET a hosztra.
+        Csak a CNAME-ja alapján ismert szolgáltatójú hostot értékel; az eredmény a host `takeover` mezőjébe is megy."""
+        inv = {h["host"]: h for h in self.db.hosts(self.id)}
+        out: list[dict] = []
+        async with pin.pinned_client(lambda ip: scannable(ip, self.allow_private), headers={"User-Agent": UA},
+                                     follow_redirects=False, verify=False) as client:
+            for h in hosts:
+                self._check()
+                d = inv.get(h)
+                if not d:
+                    continue
+                if not (d.get("takeover") or {}).get("service"):
+                    t = await takeover.assess_cname(d.get("cname"), d)
+                    if not t:
+                        out.append({"host": h, "cname": d.get("cname"), "status": "no_known_provider"})
+                        continue
+                    d["takeover"] = t
+                await self._confirm_takeover(client, h, d)
+                self.db.update_host_fields(self.id, h, {"takeover": d["takeover"]})
+                out.append({"host": h, **{k: d["takeover"].get(k) for k in ("service", "cname", "status", "evidence", "claim")}})
+        return out
 
     async def _brute(self, client):
         self.db.set_active_progress(self.id, "brute", 0, len(COMMON_PREFIXES))
@@ -827,7 +862,7 @@ class Engine:
             if fs:
                 self.db.update_host_fields(self.id, host, {field: fs})
 
-    EXT_KINDS = ("cloud", "code", "related", "brandefense")
+    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge", "api")
 
     async def run_ext(self, kind: str, keywords: list[str] | None = None, domain: str | None = None) -> dict | None:
         """Bővített felderítés: cloud (felhő-tárhelyek) / code (GitHub-kódkeresés) / related (kapcsolódó domainek).
@@ -843,6 +878,11 @@ class Engine:
                 res = await extdisc.code_search(base, brand)
             elif kind == "related":
                 res = await extdisc.related_domains(base, self.db.hosts(self.id))
+            elif kind == "edge":
+                # nincs új kérés: a leltár adataiból (CNAME, ASN, fejléc) – a jelöltek csak review-jelzések
+                res = edge.analyze(self.db.hosts(self.id), base)
+            elif kind == "api":
+                res = await self.api_inventory()
             elif kind == "brandefense":
                 # csak az eszközlista hostjai kerülnek a leltárba; az incidensekből csak darabszám marad
                 res = await brandefense.collect(base)

@@ -14,7 +14,7 @@ import json
 import re
 
 from app import engine as _engine
-from app import orgip
+from app import edge, orgip, takeover
 from app.airecon import coverage as cov
 from app.airecon.scope import ACTIVE, APPROVAL, PASSIVE, Scope, ip_class, may_portscan, normalize_target
 from app.psl import registrable
@@ -104,8 +104,11 @@ TOOLS = [
                     "company or product name. No object is downloaded. A name match does not prove ownership.",
      "input_schema": _schema({"keywords": {"type": "array", "items": {"type": "string"}}})},
     {"name": "code_search",
-     "description": "Search public code on GitHub for the domain: repositories that mention it, hostnames found there "
-                    "(leads for discover/add_targets) and masked secret patterns. Never test a found credential.",
+     "description": "Search public code for the domain on several providers (GitHub; GitLab; Codeberg): repositories that mention "
+                    "it, hostnames found there (leads for discover/add_targets) and masked secret patterns. Providers "
+                    "that need a key are skipped without one (see `sources`); GitLab/Codeberg name matches ('repo-name') "
+                    "only match the brand in the repository name. `ownership` is a namespace-name match, not proof. "
+                    "Never test a found credential.",
      "input_schema": _schema({"domain": {"type": "string"}})},
     {"name": "related_domains",
      "description": "Find domains likely related to the organization: other domains on its own name servers, domains "
@@ -136,6 +139,28 @@ TOOLS = [
     {"name": "exposed_tools",
      "description": "Identify exposed AI, low-code and monitoring tools (Ollama, Open WebUI, Flowise, Langflow, n8n, "
                     "Grafana, Prometheus, Portainer, ...) on the given hosts: version, open access, known CVEs.",
+     "input_schema": _schema({"hosts": _HOSTS})},
+    {"name": "takeover_verify",
+     "description": "Subdomain-takeover check with provider-specific rules (GitHub Pages, Heroku, S3, Azure, Fastly, Netlify, "
+                    "Shopify, ...): CNAME target (NXDOMAIN) plus one GET for the provider's error page. Status per host: "
+                    "likely_claimable | provider_error_page | dangling | not_claimable | inconclusive (inconclusive is NOT "
+                    "'safe'). Also returns NS/MX delegation problems (name server or mail host that does not resolve or "
+                    "sits on an unregistered domain) for the registrable domains of the given hosts. DNS and GET only; "
+                    "nothing is claimed or registered.",
+     "input_schema": _schema({"hosts": _HOSTS})},
+    {"name": "waf_cdn_origin",
+     "description": "Identify the CDN/WAF edge provider of the domain's inventory hosts (CNAME, ASN, response headers) and "
+                    "list possible origin servers from inventory data only: a non-edge host whose certificate covers the "
+                    "edge-fronted name, with the same favicon, an origin-like name or the same title. Candidates are "
+                    "review leads (scope as already decided by the scope gate): they are never added to the inventory "
+                    "or scanned by this tool. No new requests.",
+     "input_schema": _schema({"domain": {"type": "string"}})},
+    {"name": "api_inventory",
+     "description": "One-place API inventory for the given hosts: public OpenAPI/Swagger specs (endpoint, write-operation and "
+                    "unauthenticated-write counts, declared auth schemes), GraphQL endpoint presence (read-only {__typename} "
+                    "GET, introspection on/off), OIDC/OAuth metadata (flows, PKCE), JWKS, and what earlier phases found "
+                    "(source maps, spec findings). GET only; no endpoint is called. Run it on hosts that look like APIs or "
+                    "gateways, or after content_discovery.",
      "input_schema": _schema({"hosts": _HOSTS})},
     {"name": "content_discovery",
      "description": "Service-aware path/content discovery on the given hosts (GET only, baseline-404 aware): probes a "
@@ -413,7 +438,9 @@ async def _ext(ctx, kind, a):
         return {**res, "found": res["found"][:40]}
     if kind == "code":
         return {**{k: res[k] for k in ("domain", "total_count", "note")}, "hosts_found": res["hosts_found"][:80],
-                "items": [{k: i[k] for k in ("repo", "path", "own_org", "hosts", "secrets")} for i in res["items"][:25]]}
+                "sources": res.get("sources"),
+                "items": [{k: i.get(k) for k in ("provider", "repo", "path", "own_org", "ownership", "match", "hosts", "secrets")}
+                          for i in res["items"][:25]]}
     return {**res, "candidates": res["candidates"][:120]}
 
 
@@ -670,12 +697,42 @@ async def _tls_posture(ctx, a):
     return {"hosts": rows, "worst_verdict_counts": counts, "skipped": skipped}
 
 
+async def _takeover(ctx, a):
+    hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    hosts, gated = await _gate(ctx, hosts)
+    skipped += gated
+    res = await ctx.engine().verify_takeover(hosts)
+    doms = sorted({registrable(h) for h in hosts})[:5]
+    deleg = []
+    for dom in doms:
+        for r in await takeover.delegation_check(dom):
+            deleg.append({"domain": dom, **r})
+    return {"hosts": res, "delegation": deleg, "skipped": skipped}
+
+
+async def _edge(ctx, a):
+    n = normalize_target(a["domain"])
+    if not n or n[0] != "host":
+        return {"error": "invalid domain"}
+    await refresh_scope(ctx)          # a jelöltek `scope` mezője friss legyen; ez a hatókört nem bővíti
+    res = edge.analyze(ctx.db.hosts(ctx.scan_id), n[1])
+    return {**res, "hosts": res["hosts"][:60], "origin_candidates": res["origin_candidates"][:30]}
+
+
+async def _api(ctx, a):
+    hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    hosts, gated = await _gate(ctx, hosts)
+    res = await ctx.engine().api_inventory(hosts)
+    return {**res, "hosts": res["hosts"][:40], "skipped": skipped + gated}
+
+
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
              "dns_probe": _dns_probe, "dns_email_posture": _email_posture, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
              "cloud_buckets": lambda c, a: _ext(c, "cloud", a), "code_search": lambda c, a: _ext(c, "code", a),
              "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
              "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco,
-             "coverage_matrix": _coverage, "scope_decision": _scope_decision, "tls_posture": _tls_posture}
+             "coverage_matrix": _coverage, "scope_decision": _scope_decision, "tls_posture": _tls_posture,
+             "takeover_verify": _takeover, "waf_cdn_origin": _edge, "api_inventory": _api}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:

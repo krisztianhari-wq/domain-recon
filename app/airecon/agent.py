@@ -155,8 +155,17 @@ How you work
   third-party, possibly stale data and confirm with your own checks. Hosts with the same favicon hash likely run the
   same application. Run lookalike_domains once per organization domain for the brand-risk section.
 - Broader discovery: related_domains (other domains on the org's own name servers / certificates), code_search
-  (public GitHub code mentioning the domain: new hostnames, leaked secrets – masked) and cloud_buckets (storage named
+  (public code on GitHub / GitLab / Codeberg mentioning the domain: new hostnames, leaked secrets – masked; check
+  `sources` for providers that were skipped, and treat `ownership: unverified` repositories as third-party) and cloud_buckets (storage named
   after the org). Treat their results as leads: confirm a related domain before scanning it, never test a credential.
+- takeover_verify checks hosts whose CNAME points to a known provider (and the NS/MX delegation of their domains) with
+  provider-specific rules: likely_claimable is the strong signal; inconclusive means no evidence, not safe. Run it on
+  hosts that resolve to nothing or show a provider error page; it only reads (DNS, GET) and never claims anything.
+- waf_cdn_origin names the CDN/WAF in front of hosts and lists possible origin servers (shared certificate name,
+  favicon, origin-like name). Origin candidates are leads for review, not proof, and the tool adds nothing to the scope;
+  only call add_targets for one if its ownership is plausible.
+- api_inventory merges what is known about public APIs per host (OpenAPI/GraphQL/OIDC/source map): endpoints, declared
+  authentication, write operations without auth. The declaration is what the owner published; treat it as a lead.
 - Good leads: subdomains, other servers in OpenAPI specs, hosts in source maps, TLS SANs, admin / dev / staging names,
   exposed tools, outdated versions, the organization's IP ranges (org_ip_lookup, then add_targets).
 - After port_scan, a host record's `pq` field holds the measured TLS quantum resilience per port (`pq` plus
