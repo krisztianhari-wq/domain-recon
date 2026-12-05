@@ -29,6 +29,7 @@ _UA = "domain-recon/1.0 (+https://sadrobot.eu/vuln/)"
 MAX_AGE = 7 * 24 * 3600                 # induláskor ennél régebbi exportot frissítünk
 MAX_DOWNLOAD = 600 * 1024 * 1024        # tömörített export felső korlátja
 MAX_UNPACKED = 1024 * 1024 * 1024       # kicsomagolt felső korlát (gzip-bomba ellen)
+CHUNK = 1024 * 1024                     # letöltés és kibontás darabmérete (a memóriában egyszerre ennyi van)
 _update_lock = threading.Lock()         # a kézi és az automatikus frissítés ne írja egyszerre ugyanazt
 
 
@@ -108,22 +109,40 @@ def update(timeout: float = 180.0) -> dict:
     os.makedirs(data, mode=0o700, exist_ok=True)
     if not _update_lock.acquire(blocking=False):
         raise OSError("már fut egy vulndb-frissítés")
-    tmp = None
+    # Streamelve, darabonként (CHUNK): az éles konténer memóriakorlátja szűk (512 MB), a teljes letöltés (~44 MB)
+    # és a kibontott adat (~220 MB) egyben OOM-killt okozna (a vuln-feed exportjánál pontosan ez történt).
+    gz_tmp = tmp = None
     try:
         want = _expected_sha256(timeout)
+        fd, gz_tmp = tempfile.mkstemp(prefix="vulndb-", suffix=".gz.tmp", dir=data)
+        h, size = hashlib.sha256(), 0
         req = urllib.request.Request(EXPORT_URL, headers={"User-Agent": _UA})
-        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 – fix https URL
-            raw = _read_limited(r, MAX_DOWNLOAD)
-        if want and hashlib.sha256(raw).hexdigest() != want:
+        with os.fdopen(fd, "wb") as out, urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 – fix https URL
+            while chunk := r.read(CHUNK):
+                size += len(chunk)
+                if size > MAX_DOWNLOAD:
+                    raise OSError(f"a letöltés meghaladja a {MAX_DOWNLOAD} bájtos korlátot")
+                h.update(chunk)
+                out.write(chunk)
+        if want and h.hexdigest() != want:
             raise OSError("a vulndb SHA-256 ellenőrzőösszege nem egyezik")
-        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        unpacked = d.decompress(raw, MAX_UNPACKED + 1)
-        if len(unpacked) > MAX_UNPACKED or d.unconsumed_tail:
-            raise OSError("a kicsomagolt vulndb meghaladja a korlátot")
         fd, tmp = tempfile.mkstemp(prefix="vulndb-", suffix=".tmp", dir=data)
-        with os.fdopen(fd, "wb") as f:
-            f.write(unpacked)
-        del raw, unpacked
+        d, total = zlib.decompressobj(16 + zlib.MAX_WBITS), 0
+        with os.fdopen(fd, "wb") as out, open(gz_tmp, "rb") as src:
+            def emit(buf: bytes) -> None:
+                nonlocal total
+                total += len(buf)
+                if total > MAX_UNPACKED:
+                    raise OSError("a kicsomagolt vulndb meghaladja a korlátot")
+                out.write(buf)
+            while (chunk := src.read(CHUNK)) and not d.eof:
+                emit(d.decompress(chunk, CHUNK))
+                while d.unconsumed_tail and not d.eof:   # max_length: egy kis bemenet sem bonthat ki sokat egyszerre
+                    emit(d.decompress(d.unconsumed_tail, CHUNK))
+            if not d.eof:
+                raise OSError("a vulndb gzip csonka")
+        os.remove(gz_tmp)
+        gz_tmp = None
         _validate(tmp)
         os.chmod(tmp, 0o600)
         os.replace(tmp, export_path())
@@ -133,8 +152,9 @@ def update(timeout: float = 180.0) -> dict:
     except sqlite3.DatabaseError as e:
         raise OSError(f"a letöltött vulndb nem érvényes SQLite-fájl: {e}") from e
     finally:
-        if tmp and os.path.exists(tmp):
-            os.remove(tmp)
+        for p in (gz_tmp, tmp):
+            if p and os.path.exists(p):
+                os.remove(p)
         _update_lock.release()
     return status()
 

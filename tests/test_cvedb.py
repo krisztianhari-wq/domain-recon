@@ -235,6 +235,15 @@ class _Resp(io.BytesIO):
         return False
 
 
+class _Export(_Resp):
+    """Az export válasza: feljegyzi, mekkora darabokat kér az update() (streamelés ellenőrzése)."""
+    reads: list = []
+
+    def read(self, n=-1):
+        _Export.reads.append(n)
+        return super().read(n)
+
+
 class UpdateTest(_Tmp):
     with_db = False
 
@@ -250,13 +259,20 @@ class UpdateTest(_Tmp):
         def op(req, timeout=None):
             if req.full_url.endswith(".sha256"):
                 return _Resp(f"{sha or hashlib.sha256(raw).hexdigest()}  vulndb.sqlite.gz\n".encode())
-            return _Resp(raw)
+            return _Export(raw)
         return op
+
+    def _no_tmp(self):
+        self.assertEqual([n for n in os.listdir(self.tmp.name) if n.endswith(".tmp")], [])
 
     def test_update_ok_and_status(self):
         raw = self._gz(1000)
-        with mock.patch("urllib.request.urlopen", self._urlopen(raw)):
+        _Export.reads = []
+        # kis darabmérettel: a letöltés és a kibontás is sok darabban megy (streamelve, nem egyben a memóriában)
+        with mock.patch("urllib.request.urlopen", self._urlopen(raw)), mock.patch.object(cvedb, "CHUNK", 4096):
             st = cvedb.update()
+        self.assertTrue(all(0 < n <= 4096 for n in _Export.reads))          # sosem read() „mindent”
+        self.assertGreater(len(_Export.reads), 3)
         self.assertTrue(st["available"])
         self.assertGreaterEqual(st["cve_count"], 1000)
         self.assertFalse(cvedb.needs_update())
@@ -274,7 +290,34 @@ class UpdateTest(_Tmp):
             with self.assertRaisesRegex(OSError, "korlát"):
                 cvedb.update()
         self.assertFalse(cvedb.available())                          # semmi nem került a helyére
-        self.assertEqual([n for n in os.listdir(self.tmp.name) if n.endswith(".tmp")], [])
+        self._no_tmp()
+
+    def test_limits_leave_no_temp_files(self):
+        raw = self._gz(1000)
+        with mock.patch("urllib.request.urlopen", self._urlopen(raw)), mock.patch.object(cvedb, "CHUNK", 4096), \
+                mock.patch.object(cvedb, "MAX_DOWNLOAD", 10000):
+            with self.assertRaisesRegex(OSError, "korlát"):
+                cvedb.update()
+        self._no_tmp()
+        with mock.patch("urllib.request.urlopen", self._urlopen(raw)), mock.patch.object(cvedb, "CHUNK", 4096), \
+                mock.patch.object(cvedb, "MAX_UNPACKED", 50000):
+            with self.assertRaisesRegex(OSError, "korlát"):
+                cvedb.update()
+        self._no_tmp()
+        cut = raw[: len(raw) // 2]                                       # csonka gzip
+        with mock.patch("urllib.request.urlopen", self._urlopen(cut)):
+            with self.assertRaisesRegex(OSError, "csonka"):
+                cvedb.update()
+        self._no_tmp()
+        # meglévő jó példányt a hibás frissítés nem bántja
+        with mock.patch("urllib.request.urlopen", self._urlopen(raw)):
+            cvedb.update()
+        before = os.stat(cvedb.export_path()).st_mtime_ns
+        with mock.patch("urllib.request.urlopen", self._urlopen(raw)), mock.patch.object(cvedb, "MAX_UNPACKED", 1024):
+            with self.assertRaises(OSError):
+                cvedb.update()
+        self.assertEqual(os.stat(cvedb.export_path()).st_mtime_ns, before)
+        self._no_tmp()
 
     def test_auto_update_disabled_by_env(self):
         with mock.patch.dict(os.environ, {"RECON_VULNDB_AUTO": "0"}), mock.patch.object(cvedb, "update") as up:
