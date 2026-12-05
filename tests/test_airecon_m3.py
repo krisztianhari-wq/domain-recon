@@ -113,7 +113,8 @@ class AgentM3Test(unittest.TestCase):
             resp([use(1, "add_goal", text="Look at org1.anon", parent_goal_id=0)]),
             resp([use(2, "host_details", intent="x", goal_id=1, host="examplecorp.com"),
                   use(3, "host_details", intent="x", goal_id=1, host="org1.anon"),
-                  use(4, "record_finding", goal_id=1, host="org1.anon", severity="high", title="t", evidence="e"),
+                  use(4, "record_finding", goal_id=1, host="org1.anon", severity="high", title="t", evidence="e",
+                      evidence_ids=["E1"]),
                   use(5, "finish", reason="done")]),
             resp([text(final_text)], stop="end_turn"),
         ]

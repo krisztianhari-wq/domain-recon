@@ -75,7 +75,7 @@ class AgentTest(unittest.TestCase):
             resp([text("Starting."), use(1, "add_goal", text="Check the seed host", parent_goal_id=0),
                   use(2, "inventory", intent="see inventory", goal_id=0, filter="all", page=0)]),
             resp([use(3, "record_finding", goal_id=1, host="8.8.8.8", severity="critical",
-                      title="Open admin", evidence="from test"),
+                      title="Open admin", evidence="from test", evidence_ids=["E1"]),
                   use(4, "host_details", intent="x", goal_id=1, host="nope.example.com"),
                   use(5, "finish", reason="done")]),
             resp([text("# Report\nAll good.")], stop="end_turn"),
@@ -113,6 +113,33 @@ class AgentTest(unittest.TestCase):
         self.assertEqual((res["status"], res["reason"]), ("partial", "budget limit"))
         self.assertEqual(res["summary"], "Summary.")
         self.assertEqual(len(client.calls), 2)
+
+    def test_finding_requires_matching_evidence(self):
+        # 7-es tétel (Krisz, 2026-12-05): host a leltárban + létező azonosító + a hivatkozott hívás érintse a hostot;
+        # ami nem felel meg, hibával megy vissza az ügynöknek, és nem lesz lelet.
+        f = dict(goal_id=0, severity="high", title="t", evidence="e")
+        client = FakeClient([
+            resp([use(1, "host_details", intent="x", goal_id=0, host="8.8.8.8")]),
+            resp([use(2, "record_finding", host="8.8.8.8", evidence_ids=[], **f),
+                  use(3, "record_finding", host="8.8.8.8", evidence_ids=["E9"], **f),
+                  use(4, "record_finding", host="nope.example.com", evidence_ids=["E1"], **f),
+                  use(5, "record_finding", host="1.1.1.1", evidence_ids=["E1"], **f),
+                  use(6, "record_finding", host="8.8.8.8", evidence_ids=["e1"], **f),
+                  use(7, "finish", reason="done")]),
+            resp([text("S")], stop="end_turn"),
+        ])
+        run_id, res = asyncio.run(rn.start(self.db, ["8.8.8.8", "1.1.1.1"], client=client))
+        tr = [c for c in client.calls[2]["messages"][-2]["content"] if isinstance(c, dict) and c.get("type") == "tool_result"]
+        self.assertIn('"evidence_id": "E1"', client.calls[1]["messages"][-1]["content"][0]["content"])
+        self.assertEqual([bool(c.get("is_error")) for c in tr], [True, True, True, True, False, False])
+        self.assertIn("empty", tr[0]["content"])
+        self.assertIn("unknown evidence_ids E9", tr[1]["content"])
+        self.assertIn("not in the inventory", tr[2]["content"])
+        self.assertIn("none of E1 covers host", tr[3]["content"])        # (anonimizálva megy vissza)
+        ev = Store(self.db).events(run_id)
+        finds = [e["payload"] for e in ev if e["kind"] == "finding"]
+        self.assertEqual([(x["host"], x["evidence_ids"]) for x in finds], [("8.8.8.8", ["E1"])])
+        self.assertEqual(sum(1 for e in ev if e["kind"] == "finding_rejected"), 4)
 
     def test_hard_budget_max_tokens_reserve_timeout(self):
         # 0,50 USD: az első kör becsült bemenete 20k×1,25 tok × 5 $/M = 0,125; az összegzés foglalása 0,125 + 8000×25/M

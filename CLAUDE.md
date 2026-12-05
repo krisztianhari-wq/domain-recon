@@ -79,6 +79,11 @@ Domain-feltérképező: aldomének (CT + passzív források) → DNS → (aktív
   - Tesztek: `tests/test_scope_gate.py`, `tests/test_review_fixes.py`, `test_airecon_agent` (keret), `test_main_guard` (Docker).
   - v0.21.2 utójavítás: `vulncheck._base_domain` is `psl.registrable`; az anonimizálás márkanév-cseréje csak önálló szóra
     (betű/szám nem állhat mellette, kötőjel/aláhúzás/pont igen); `engine._svc_host` arra az IP-re kérdez, ahol a portscan nyitott portot talált.
+  - **A7 – kötelező bizonyíték az AI-leletekhez (v0.22.0, Krisz döntése):** minden sikeres eszköz-eredmény `evidence_id`-t kap (E1, E2, …;
+    futásonként a tervező `evidence` térképe, az alagensek is ebbe írnak; a `tool_call` eseményben is ott van). A `record_finding` `evidence_ids`
+    mezője kötelező, és `Agent._check_finding` ellenőrzi: a host a leltárban van, minden azonosító létezik, és legalább az egyik hivatkozott hívás
+    bemenetében vagy eredményében szerepel a host (`_touched`). Ami nem felel meg, hibával megy vissza az ügynöknek (`finding_rejected` esemény),
+    leletként nem rögzül. A hivatkozás látszik a naplóban, a HTML-riportban és az AI-PDF kártyáján (`ref: E3, E5`).
 
 ## Buktatók
 - **DNS nagy válasz (v0.12.2):** a `netchecks._dns_query_sync` mostantól **EDNS0 OPT** rekordot küld (4096-os UDP buffer) és **TC-bitnél TCP-fallbackre** vált. Enélkül a >512 bájtos apex-TXT (SPF + verification tokenek együtt) csonkult → üres válasz → `spf_ok=False` ÁLNEGATÍV, miközben a DMARC (külön, rövid néven) megvolt. A Yettel-csoport 11 domainjéből 10-et érintett. Teszt: `tests/test_netchecks.py` (hamis socket, nincs hálózat).

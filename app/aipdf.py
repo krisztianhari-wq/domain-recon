@@ -312,6 +312,8 @@ def _card(f: dict, S, lang: str = "hu") -> KeepTogether:
         body += [Spacer(1, 0.6 * mm), Paragraph(E(_t(ipgroup.sample(f, 6))), S["ev"])]
     if f.get("evidence"):
         body += [Spacer(1, 1 * mm), Paragraph(_inline(f["evidence"]), S["ev"])]
+    if f.get("evidence_ids"):        # az AI-lelet kötelező hivatkozása a futás eszköz-eredményeire (E1, E2, …)
+        body += [Spacer(1, 0.6 * mm), Paragraph(E("ref: " + ", ".join(map(str, f["evidence_ids"][:8]))), S["ev"])]
     t = Table([["", body]], colWidths=[1.6 * mm, W - 1.6 * mm])
     t.setStyle(TableStyle([("BACKGROUND", (0, 0), (0, 0), col), ("BACKGROUND", (1, 0), (1, 0), PANEL),
                            ("LEFTPADDING", (0, 0), (0, 0), 0), ("RIGHTPADDING", (0, 0), (0, 0), 0),

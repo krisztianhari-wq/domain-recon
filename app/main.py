@@ -118,6 +118,53 @@ async def guard(request: Request, call_next):
     return resp
 
 
+class _TooLarge(Exception):
+    pass
+
+
+class BodyLimitMiddleware:
+    """A kéréstörzs tényleges méretét számolja (chunked átvitelnél nincs Content-Length, így a fejléc nem elég).
+    Túllépésnél a törzs olvasása megszakad és 413 a válasz. Tiszta ASGI, hogy a streamet is lássa."""
+
+    def __init__(self, app, limit_for):
+        self.app = app
+        self.limit_for = limit_for
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        limit = self.limit_for(scope.get("path", ""))
+        cl = dict(scope.get("headers") or []).get(b"content-length")
+        if cl and cl.isdigit() and int(cl) > limit:
+            return await PlainTextResponse("payload too large", status_code=413)(scope, receive, send)
+        total = 0
+        started = False
+
+        async def limited_receive():
+            nonlocal total
+            msg = await receive()
+            if msg["type"] == "http.request":
+                total += len(msg.get("body", b""))
+                if total > limit:
+                    raise _TooLarge()
+            return msg
+
+        async def tracking_send(msg):
+            nonlocal started
+            if msg["type"] == "http.response.start":
+                started = True
+            await send(msg)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except _TooLarge:
+            if not started:
+                await PlainTextResponse("payload too large", status_code=413)(scope, receive, send)
+
+
+app.add_middleware(BodyLimitMiddleware,
+                   limit_for=lambda path: IMPORT_MAX if path == "/api/import" else MAX_BODY)
+
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
@@ -161,7 +208,7 @@ def _attach_ai(s: dict) -> dict:
         ev = st.events(s["id"])
         s["ai"] = {"summary": run.get("summary"), "model": run.get("model"), "spent_usd": run.get("spent_usd"),
                    "status": run.get("status"),
-                   "conclusions": [{k: e["payload"].get(k) for k in ("severity", "host", "title", "evidence")}
+                   "conclusions": [{k: e["payload"].get(k) for k in ("severity", "host", "title", "evidence", "evidence_ids")}
                                    for e in ev if e["kind"] == "finding"],
                    # az AI-PDF (aipdf) címlapjához és futás-adataihoz
                    **{k: run.get(k) for k in ("id", "seeds", "started", "finished", "budget_usd", "opts", "tokens",
@@ -268,15 +315,57 @@ def _parse_targets(cells, allow_private: bool = False) -> tuple[list[str], int]:
     return out, raw_count
 
 
+class ImportLimit(ValueError):
+    """Az XLSX-import valamelyik korlátját (lap, sor, cella, kibontott méret, idő) túllépte."""
+
+
+XLSX_MAX_SHEETS = 20
+XLSX_MAX_ROWS = 100_000          # soronként számolva, lapokon összesen
+XLSX_MAX_COLS = 60
+XLSX_MAX_CELLS = 400_000
+XLSX_MAX_CELL_LEN = 1024
+XLSX_MAX_ENTRIES = 300
+XLSX_MAX_UNPACKED = 64 * 1024 * 1024   # a ZIP-fejlécek szerinti kibontott méret
+XLSX_MAX_SECONDS = 15.0
+
+
+def _xlsx_precheck(raw: bytes) -> None:
+    """ZIP-bomba elleni előszűrés a fejlécekből (a tényleges olvasást a sor/cella/idő-korlát is védi)."""
+    import zipfile
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile as e:
+        raise ImportLimit("Nem érvényes XLSX.") from e
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > XLSX_MAX_ENTRIES:
+            raise ImportLimit("Túl sok elem az XLSX-ben.")
+        if sum(i.file_size for i in infos) > XLSX_MAX_UNPACKED:
+            raise ImportLimit("Az XLSX kibontva túl nagy.")
+
+
 def _xlsx_cells(raw: bytes):
     from openpyxl import load_workbook
+    _xlsx_precheck(raw)
+    t0 = time.monotonic()
+    rows = cells = 0
     wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
     try:
+        if len(wb.worksheets) > XLSX_MAX_SHEETS:
+            raise ImportLimit("Túl sok munkalap.")
         for ws in wb.worksheets:
-            for row in ws.iter_rows(values_only=True):
+            for row in ws.iter_rows(values_only=True, max_col=XLSX_MAX_COLS):
+                rows += 1
+                if rows > XLSX_MAX_ROWS:
+                    raise ImportLimit("Túl sok sor.")
+                if time.monotonic() - t0 > XLSX_MAX_SECONDS:
+                    raise ImportLimit("Az XLSX feldolgozása túl sokáig tartott.")
                 for v in row:
                     if v is not None:
-                        yield v
+                        cells += 1
+                        if cells > XLSX_MAX_CELLS:
+                            raise ImportLimit("Túl sok cella.")
+                        yield v if not isinstance(v, str) else v[:XLSX_MAX_CELL_LEN]
     finally:
         wb.close()
 
@@ -351,13 +440,15 @@ async def api_import(request: Request):
         raise HTTPException(400, "Üres fájl.")
     try:
         if name.endswith((".xlsx", ".xlsm")):
-            cells = list(_xlsx_cells(raw))
+            cells = await asyncio.to_thread(lambda: list(_xlsx_cells(raw)))
         elif name.endswith((".csv", ".txt", ".tsv")) or raw[:4] != b"PK\x03\x04":
             cells = list(_csv_cells(raw))
         else:                                   # ismeretlen kiterjesztés, de ZIP-fejléc → xlsx
-            cells = list(_xlsx_cells(raw))
+            cells = await asyncio.to_thread(lambda: list(_xlsx_cells(raw)))
     except HTTPException:
         raise
+    except ImportLimit as e:
+        raise HTTPException(413, str(e))
     except Exception:  # noqa: BLE001
         raise HTTPException(400, "Nem olvasható fájl (XLSX vagy CSV kell).")
     allow_private = _want_private(request.query_params.get("private") in ("1", "true", "yes"))
@@ -399,8 +490,9 @@ def _active_opts(payload: dict) -> dict:
 
 @app.post("/api/scan")
 async def api_scan(request: Request, payload: dict = Body(...)):
-    running = sum(1 for s in db.recent_scans(MAX_SCANS * 3)
-                  if s["status"] in ("queued", "running") or s.get("active_status") in ("queued", "running"))
+    busy = {s["id"] for s in db.recent_scans(MAX_SCANS * 3)
+            if s["status"] in ("queued", "running") or s.get("active_status") in ("queued", "running")}
+    running = len(busy | set(engine._ENGINES))      # a futó fázisok (CVE, kitett eszközök, aldomén…) is számítanak
     if running >= MAX_SCANS:
         raise HTTPException(429, f"Már {running} vizsgálat fut. Várd meg, amíg befejeződik.")
     hosts_in = payload.get("hosts")

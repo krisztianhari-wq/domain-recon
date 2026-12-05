@@ -530,7 +530,8 @@
       }
       case "note": k = t.k.note; cls = "k-note"; x = esc(p.text); break;
       case "decision": k = t.k.dec; cls = "k-dec"; x = `<span class="dec">${esc(p.text)}</span>${(p.next || []).length ? `<small>→ ${esc(t.next)}: ${esc(p.next.join(", "))}</small>` : ""}`; break;
-      case "finding": k = t.k.find; cls = "k-find k-" + esc(p.severity); x = `[${esc(p.severity)}] <b>${esc(p.host)}</b> — ${esc(p.title)}`; break;
+      case "finding": k = t.k.find; cls = "k-find k-" + esc(p.severity); x = `[${esc(p.severity)}] <b>${esc(p.host)}</b> — ${esc(p.title)}${(p.evidence_ids || []).length ? ` <small>(${esc(p.evidence_ids.join(", "))})</small>` : ""}`; break;
+      case "finding_rejected": k = t.k.ref; cls = "k-ref"; x = `<b>${esc(p.host || "")}</b> — ${esc(p.title || "")} <small>✗ ${esc(p.reason || "")}</small>`; break;
       case "refusal": k = t.k.ref; cls = "k-ref"; x = esc(p.category || "refusal"); break;
       case "stop": k = t.k.stop; cls = "k-stop"; x = esc(p.reason); break;
       case "summary": k = t.k.sum; cls = "k-done"; x = "✓"; break;

@@ -26,6 +26,10 @@ class AiReportTest(unittest.TestCase):
         self.assertTrue(report.build_pdf(self.scan(), [], lang="en").startswith(b"%PDF"))
         self.assertNotIn("AI Recon", report.build_html({"id": "x", "domain": "example.com"}, []))
 
+    def test_finding_refs_in_report(self):
+        ai = {**self.AI, "conclusions": [{**self.AI["conclusions"][0], "evidence_ids": ["E3", "E5"]}]}
+        self.assertIn("ref: E3, E5", report.build_html({**self.scan(), "ai": ai}, [], lang="en"))
+
     def test_ai_only_preset(self):
         sc = {**self.scan(), "posture": {"spf_ok": True}}
         hosts = [{"host": "a.example.com", "alive": True, "ports": [{"port": 443}]}]

@@ -121,7 +121,9 @@ def _ai_html(ai: dict | None, lang: str, hosts: list[dict] | None = None) -> str
         for f in concl:
             h.append(f'<li><span class="sev {E(f.get("severity") or "info")}">{E(f.get("severity") or "info")}</span> '
                      f'<b>{E(_who(f, lang))}</b> — {E(f.get("title") or "")}'
-                     + (f'<br><small>{E(f.get("evidence") or "")}</small>' if f.get("evidence") else "") + "</li>")
+                     + (f'<br><small>{E(f.get("evidence") or "")}</small>' if f.get("evidence") else "")
+                     + (f'<br><small>ref: {E(", ".join(map(str, f["evidence_ids"])))}</small>' if f.get("evidence_ids") else "")
+                     + "</li>")
         h.append("</ul>")
     ul = False
     for kind, text in _ai_blocks(ai.get("summary") or ""):

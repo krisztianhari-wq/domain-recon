@@ -19,7 +19,7 @@ import time
 from app.airecon import diff as rdiff
 from app.airecon import tools as rtools
 from app.airecon.anon import Anonymizer
-from app.airecon.scope import PASSIVE
+from app.airecon.scope import PASSIVE, normalize_target
 from app.airecon.store import Store
 from app import ipgroup
 
@@ -88,10 +88,12 @@ AGENT_TOOLS = [
             {"goal_id": {"type": "integer"}, "result": {"type": "string"}}),
     _strict("record_finding",
             "Record a conclusion that combines facts from the tools (e.g. an attack path or a risky exposure). "
-            "Only state what the tool results support; reference the hosts involved.",
+            "Only state what the tool results support. `host` must be an inventory host, and `evidence_ids` must "
+            "list the evidence_id of at least one tool result of this run that covers that host (e.g. [\"E4\"]); "
+            "otherwise the finding is rejected.",
             {"goal_id": {"type": "integer"}, "host": {"type": "string"},
              "severity": {"type": "string", "enum": SEVERITIES}, "title": {"type": "string"},
-             "evidence": {"type": "string"}}),
+             "evidence": {"type": "string"}, "evidence_ids": {"type": "array", "items": {"type": "string"}}}),
     _strict("finish", "End the run when the leads are exhausted or the budget is nearly used.",
             {"reason": {"type": "string"}}),
 ]
@@ -151,7 +153,8 @@ How you work
   decrypted later, "harvest now, decrypt later"), and `auth` = weak for RSA keys under 2048 bits or MD5/SHA-1
   certificate signatures. Mention post-quantum migration in the recommended actions only from these measurements.
 - Use record_finding for conclusions that connect facts (an attack path, a chain of exposures); the tools already
-  record their own single findings.
+  record their own single findings. Every successful tool result carries an evidence_id (E1, E2, …): cite the ones
+  your finding rests on in evidence_ids. A finding without a matching tool result for its host is rejected.
 - Large scopes: when the inventory has many alive hosts, split the work with delegate (e.g. one sub-agent per
   group of ~20-40 hosts, or one per independent lead) and request several in the same turn so they run in
   parallel. Merge their reports into your own conclusions. Sub-agents cannot delegate further.
@@ -192,6 +195,25 @@ def scanner_note(items: list[dict]) -> str:
             + json.dumps(items, ensure_ascii=False) + "\nEvery CRITICAL item above must appear in 'Critical and high "
             "risks': either rated critical, or with an explicit one-line reason why you rate it lower (e.g. version-only "
             "match, backport possible, not reachable). Do not leave any of them out silently.")
+
+
+def _touched(obj, out: set | None = None, limit: int = 5000) -> set[str]:
+    """Egy eszköz bemenetében / eredményében előforduló host- és IP-nevek (rekurzívan, normalizálva)."""
+    out = set() if out is None else out
+    if len(out) >= limit:
+        return out
+    if isinstance(obj, str):
+        if len(obj) <= 300:
+            n = normalize_target(obj)
+            if n:
+                out.add(n[1])
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            _touched(v, out, limit)
+    elif isinstance(obj, (list, tuple, set)):
+        for v in obj:
+            _touched(v, out, limit)
+    return out
 
 
 class Budget:
@@ -268,6 +290,7 @@ class Agent:
         base_log = log or (parent.log if parent else (lambda line: None))
         self.log = base_log if not parent else (lambda line: base_log(f"[{name}] {line}"))
         if not parent:                    # a tervező közös állapota az alagensekhez
+            self.evidence: dict[str, set[str]] = {}   # bizonyíték-azonosító (E1…) → az érintett hostok/IP-k
             self.claims: dict[str, str] = {}
             self.delegated_usd = 0.0
             self.sub_sem = asyncio.Semaphore(SUBAGENT_MAX_PAR)
@@ -313,7 +336,14 @@ class Agent:
             self.log(f"goal #{args['goal_id']} closed: {args['result']}")
             return {"ok": True}
         if name == "record_finding":
-            self._ev("finding", {k: args.get(k) for k in ("goal_id", "host", "severity", "title", "evidence")}, parent)
+            err = self._check_finding(args)
+            if err:
+                self._ev("finding_rejected", {"host": args.get("host"), "title": args.get("title"),
+                                              "evidence_ids": args.get("evidence_ids"), "reason": err}, parent)
+                self.log(f"finding rejected ({err}): {args.get('host')}: {args.get('title')}")
+                return {"error": f"finding rejected: {err}"}
+            self._ev("finding", {k: args.get(k) for k in ("goal_id", "host", "severity", "title", "evidence",
+                                                          "evidence_ids")}, parent)
             self.log(f"finding [{args.get('severity')}] {args.get('host')}: {args.get('title')}")
             return {"ok": True}
         if name == "delegate" and not self.parent:
@@ -343,10 +373,38 @@ class Agent:
                             "inventory. Narrow the request: fewer hosts or a smaller port profile."}
         brief = {k: (len(v) if isinstance(v, list) else v) for k, v in res.items()
                  if k in ("error", "added", "new_hosts", "hosts", "skipped", "total", "prefix_total")}
+        eid = None
+        if "error" not in res:            # bizonyíték-azonosító: a leletek erre hivatkoznak (record_finding)
+            ev_map = self.root.evidence
+            eid = f"E{len(ev_map) + 1}"
+            ev_map[eid] = _touched(args) | _touched(res)
+            res = {**res, "evidence_id": eid}
         self._ev("tool_call", {"tool": name, "intent": args.get("intent"),
                                "input": {k: v for k, v in args.items() if k not in ("intent", "goal_id")},
-                               "result": brief}, parent)
+                               "result": brief, **({"evidence_id": eid} if eid else {})}, parent)
         return res
+
+    def _check_finding(self, args: dict) -> str:
+        """Kötelező bizonyíték (Krisz, 2026-12-05): a host a leltárban van, minden hivatkozott azonosító létezik ebben
+        a futásban, és legalább az egyik hivatkozott eszközhívás érintette ezt a hostot. Hiba → üres helyett az ok."""
+        n = normalize_target(args.get("host") or "")
+        if not n:
+            return "host is not a valid host name or IP"
+        host = n[1]
+        if not self.ctx.host(host):
+            return f"host '{host}' is not in the inventory"
+        args["host"] = host
+        ids = [str(x).strip().upper() for x in args.get("evidence_ids") or [] if str(x).strip()]
+        if not ids:
+            return "evidence_ids is empty: cite the evidence_id of the tool result(s) the finding rests on"
+        ev_map = self.root.evidence
+        unknown = [i for i in ids if i not in ev_map]
+        if unknown:
+            return f"unknown evidence_ids {', '.join(unknown[:5])} (only ids returned by this run's tools are valid)"
+        if not any(host in ev_map[i] for i in ids):
+            return f"none of {', '.join(ids[:5])} covers host '{host}': cite a tool result about this host"
+        args["evidence_ids"] = ids
+        return ""
 
     def unscanned(self) -> list[str]:
         """Élő, nem CDN/felhő, még nem portszkennelt hostok."""
