@@ -318,8 +318,21 @@ class IntegrationTest(unittest.TestCase):
         class Scope:
             roots = {"example.org"}
 
+        class Cov:
+            domains: dict = {}
+
+            def set_domain(self, d, **kw):
+                self.domains.setdefault(d, {}).update(kw)
+
+        class DB:
+            def hosts(self, _id):
+                return []
+
         class Ctx:
             scope = Scope()
+            cov = Cov()
+            db = DB()
+            scan_id = "x"
         with mock.patch.object(enrich.nc, "dns_query", q), mock.patch.object(mp, "_default_fetch", fetch):
             r = asyncio.run(tl._email_posture(Ctx(), {"domain": "example.org"}))
             bad = asyncio.run(tl._email_posture(Ctx(), {"domain": "example.net"}))

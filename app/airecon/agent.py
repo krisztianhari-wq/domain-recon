@@ -16,7 +16,8 @@ import json
 import os
 import time
 
-from app import enrich
+from app import enrich, takeover
+from app.psl import registrable
 from app.airecon import coverage as cov
 from app.airecon import diff as rdiff
 from app.airecon import tools as rtools
@@ -39,6 +40,7 @@ CVE_SWEEP_TIMEOUT = 5 * 60  # a záró CVE-söprés felső időkorlátja (s)
 BASELINE = os.getenv("RECON_AI_BASELINE", "1") != "0"
 BASELINE_TIME_FRAC = 0.4        # az időkeret ennyi része jut legfeljebb az alapkörre
 BASELINE_MAX_HOSTS = int(os.getenv("RECON_AI_BASELINE_HOSTS", "100"))   # ennél több hostot az ügynök mélyít
+BASELINE_POSTURE_EXTRA = int(os.getenv("RECON_AI_POSTURE_EXTRA", "5"))   # a leltárból ennyi további regisztrált domain posture-e
 BASELINE_POSTURE_TIMEOUT = 60   # egy domain DNS/e-mail posture-ének határideje (s)
 CVE_SWEEP = os.getenv("RECON_AI_CVE_SWEEP", "1") != "0"   # a tesztek kikapcsolják (nincs hálózat)
 # a megszakított fázis állapotmezője a scan-rekordban
@@ -252,6 +254,13 @@ def _posture_facts(p: dict) -> str:
     return (f"MX {len(p.get('mx') or [])}, SPF {'yes' if p.get('spf_ok') else 'NO'}, DMARC "
             f"{('p=' + pol) if pol else ('yes' if p.get('dmarc_ok') else 'NO')}, CAA {'yes' if p.get('caa') else 'no'}, "
             f"DNSSEC {'yes' if p.get('dnssec') else 'no'}, MTA-STS {'yes' if p.get('mta_sts') else 'no'}")
+
+
+def _posture_issues(p: dict, n: int = 4) -> str:
+    """A tartalmi értékelés legsúlyosabb (bad, majd warn) tételei a kickoffhoz."""
+    items = (p.get("mail") or {}).get("items") or []
+    pick = [i for i in items if i.get("level") == "bad"] + [i for i in items if i.get("level") == "warn"]
+    return " / ".join(f"{i['id']}: {i['en']}" for i in pick[:n])
 
 
 def _touched(obj, out: set | None = None, limit: int = 5000) -> set[str]:
@@ -617,22 +626,44 @@ class Agent:
             if alive <= 1:
                 r = await tool("dns_probe", domains=seed_hosts[:5], from_host="")
                 lines.append(f"dns_probe (few hosts found): {sum(x.get('added', 0) for x in (r or {}).get('results', []) if isinstance(x, dict))} new hosts")
-        # 2) DNS / e-mail posture (a meglévő enrich.domain_posture; DNS-lekérdezések)
-        for d in roots:
+        # 2) DNS / e-mail posture: a teljes enrich.domain_posture (tartalmi értékeléssel); a seedek regisztrált domainjei, majd a
+        #    leltárból a hatókörön belüli további regisztrált domainek (legfeljebb BASELINE_POSTURE_EXTRA)
+        extra: list[str] = []
+        if roots:
+            dec0 = await rtools.refresh_scope(self.ctx)
+            extra = sorted({registrable(h["host"]) for h in self.ctx.db.hosts(self.ctx.scan_id)
+                            if dec0.get(h["host"], ("", []))[0] == ACTIVE and "." in h["host"]
+                            and not h["host"].replace(".", "").isdigit()} - set(roots))
+        over_x, extra = extra[BASELINE_POSTURE_EXTRA:], extra[:BASELINE_POSTURE_EXTRA]
+        for d in over_x:
+            self.ctx.cov.mark(d, "posture", cov.SKIP_BUDGET, f"baseline cap ({BASELINE_POSTURE_EXTRA} extra domains); left to the agent")
+        primary, others = (roots[0] if roots else None), {}
+        for d in roots + extra:
             if left() < 5:
                 self.ctx.cov.mark(d, "posture", cov.SKIP_BUDGET, "baseline time share used up")
                 continue
             try:
                 p = await asyncio.wait_for(enrich.domain_posture(d), timeout=max(1.0, min(BASELINE_POSTURE_TIMEOUT, left())))
+                p["delegation"] = await asyncio.wait_for(takeover.delegation_check(d, p), timeout=max(1.0, min(30.0, left())))
             except Exception as e:  # noqa: BLE001
                 self.ctx.cov.mark(d, "posture", cov.ERROR, f"{e.__class__.__name__}")
                 lines.append(f"DNS/e-mail posture {d}: failed ({e.__class__.__name__})")
                 continue
             self.ctx.cov.set_domain(d, posture=p)
+            if d == primary:
+                self.ctx.db.set_posture(self.ctx.scan_id, p)   # a riport / felület a klasszikus scannel azonos módon olvassa
+            else:
+                others[d] = p
             eid = self._evidence({d})
-            self._ev("tool_call", {"tool": "dns_posture", "intent": "harness baseline (deterministic)", "input": {"domain": d},
-                                   "result": {"facts": _posture_facts(p)}, "evidence_id": eid}, self.goals[0]["event"])
-            lines.append(f"DNS/e-mail posture {d} ({eid}): {_posture_facts(p)}")
+            self._ev("tool_call", {"tool": "dns_email_posture", "intent": "harness baseline (deterministic)", "input": {"domain": d},
+                                   "result": {**(rtools.posture_view(d, p) if p.get("mail") else {}), "facts": _posture_facts(p)}, "evidence_id": eid},
+                     self.goals[0]["event"])
+            lines.append(f"DNS/e-mail posture {d} ({eid}): {_posture_facts(p)}"
+                         + (f"; assessment: {_posture_issues(p)}" if _posture_issues(p) else ""))
+        if others and primary:
+            main = dict(self.ctx.db.get_scan(self.ctx.scan_id).get("posture") or {})
+            main["others"] = others
+            self.ctx.db.set_posture(self.ctx.scan_id, main)
         # 3) lookalike domainek (csak DNS, passzív)
         for d in roots:
             r = await tool("lookalike_domains", domain=d)

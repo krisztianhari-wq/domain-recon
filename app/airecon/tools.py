@@ -426,21 +426,39 @@ async def _dns_probe(ctx, a):
     return {"results": out, "depth": depth}
 
 
-async def _email_posture(ctx, a):
-    n = normalize_target(a["domain"])
-    if not n or n[0] != "host":
-        return {"error": "invalid domain"}
-    if registrable(n[1]) not in ctx.scope.roots:
-        return {"error": "domain is not under a seed domain's registered domain (scope)"}
-    from .. import enrich
-    p = await enrich.domain_posture(n[1])
+def posture_view(domain: str, p: dict) -> dict:
+    """A tartalmi e-mail/DNS-értékelés (mailposture) az ügynöknek szánt alakban; az alapkör és az eszköz is ezt adja."""
     m = p.get("mail")
     if not m:
         return {"error": "posture analysis failed"}
     items = [{"area": i["id"], "level": i["level"], "finding": i["en"]} for i in m["items"]]
-    return {"domain": n[1], "mx": p.get("mx", [])[:10], "findings": items, "spf": m["spf"], "dmarc": m["dmarc"],
+    return {"domain": domain, "mx": p.get("mx", [])[:10], "findings": items, "spf": m["spf"], "dmarc": m["dmarc"],
             "dkim": m["dkim"], "mta_sts": m["mta_sts"], "tls_rpt": m["tls_rpt"],
             "note": "DKIM selectors are guessed from a short list: no selector found does not mean DKIM is absent."}
+
+
+def posture_domains(ctx) -> set[str]:
+    """Azok a regisztrált domainek, amelyekre a posture kérhető: a seedeké, és a leltár active_allowed hostjaié."""
+    out = set(ctx.scope.roots)
+    for h in ctx.db.hosts(ctx.scan_id):
+        if h.get("scope") == ACTIVE and not str(h["host"]).replace(".", "").isdigit():
+            out.add(registrable(h["host"]))
+    return out
+
+
+async def _email_posture(ctx, a):
+    n = normalize_target(a["domain"])
+    if not n or n[0] != "host":
+        return {"error": "invalid domain"}
+    if registrable(n[1]) not in posture_domains(ctx):
+        return {"error": "domain is not under a seed domain's registered domain or an in-scope inventory domain (scope)"}
+    cached = (ctx.cov.domains.get(n[1]) or {}).get("posture")   # az alapkör már lekérte: nem kérdezzük újra
+    if cached and cached.get("mail"):
+        return posture_view(n[1], cached)
+    from .. import enrich
+    p = await enrich.domain_posture(n[1])
+    ctx.cov.set_domain(n[1], posture=p)
+    return posture_view(n[1], p)
 
 
 async def _lookalike(ctx, a):
