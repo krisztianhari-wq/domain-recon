@@ -74,5 +74,46 @@ class SecurityTxtTest(unittest.TestCase):
         self.assertEqual(report._meta_lines({}, "en"), [])
 
 
+RDAP_JSON = ('{"events":[{"eventAction":"registration","eventDate":"2015-03-01T00:00:00Z"},'
+             '{"eventAction":"expiration","eventDate":"%s"}],"status":["client transfer prohibited","active"],'
+             '"nameservers":[{"ldhName":"NS1.EXAMPLE.NET"},{"ldhName":"ns2.example.net"}],'
+             '"entities":[{"roles":["registrar"],"vcardArray":["vcard",[["fn",{},"text","Example Registrar Inc."]]]}]}')
+
+
+class RdapTest(unittest.TestCase):
+    def lookup(self, status, text):
+        async def f(url):
+            return status, text, url
+        return asyncio.run(dm.rdap("www.example.org", f))
+
+    def test_parse_and_ok(self):
+        r = self.lookup(200, RDAP_JSON % "2028-01-01T00:00:00Z")
+        self.assertTrue(r["available"])
+        self.assertEqual(r["registrar"], "Example Registrar Inc.")
+        self.assertEqual(r["ns"], ["ns1.example.net", "ns2.example.net"])
+        it = dm.registration_items(r, NOW)
+        self.assertEqual(levels(it), ["ok", "info", "info", "info"])
+
+    def test_expiry_warning_and_expired(self):
+        r = self.lookup(200, RDAP_JSON % "2027-01-20T00:00:00Z")
+        self.assertIn("warn", levels(dm.registration_items(r, NOW)))
+        r = self.lookup(200, RDAP_JSON % "2026-01-01T00:00:00Z")
+        self.assertIn("bad", levels(dm.registration_items(r, NOW)))
+
+    def test_no_transfer_lock(self):
+        r = self.lookup(200, '{"status":["active"],"events":[]}')
+        it = dm.registration_items(r, NOW)
+        self.assertTrue(any("transfer lock" in i["en"] for i in it))
+
+    def test_unavailable_is_not_error(self):
+        r = self.lookup(404, "")
+        self.assertFalse(r["available"])
+        self.assertNotIn("error", r)
+        it = dm.registration_items(r, NOW)
+        self.assertEqual(levels(it), ["info"])
+        self.assertIn("not an error", it[0]["en"])
+        self.assertEqual(self.lookup(200, "<html>")["error"], "invalid JSON")
+
+
 if __name__ == "__main__":
     unittest.main()

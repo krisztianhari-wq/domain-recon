@@ -119,20 +119,23 @@ def sectxt_items(label: str, res: dict, now: datetime | None = None) -> list[dic
     return out
 
 
-async def _default_fetch(url: str):
+async def _default_fetch(url: str, accept: str | None = None, max_bytes: int = MAX_BYTES):
     """(status, text, final_url) – kötött, SSRF-védett kliens, méret- és időkorláttal; átirányítást kövess, a kapcsolatok IP-je ellenőrzött."""
+    import os
     from . import pin
     from .engine import scannable
-    async with pin.pinned_client(lambda ip: scannable(ip, False), headers={"User-Agent": "domain-recon-meta"},
+    if os.getenv("RECON_DOMAINMETA_NET") == "0":     # a tesztek nem hívhatnak külső szolgáltatást
+        raise OSError("disabled")
+    async with pin.pinned_client(lambda ip: scannable(ip, False), headers={"User-Agent": "domain-recon-meta", **({"Accept": accept} if accept else {})},
                                  timeout=HTTP_TIMEOUT, follow_redirects=True, verify=True) as c:
         c.max_redirects = 3
         async with c.stream("GET", url) as r:
             buf = b""
             async for chunk in r.aiter_bytes():
                 buf += chunk
-                if len(buf) > MAX_BYTES:
+                if len(buf) > max_bytes:
                     break
-            return r.status_code, buf[:MAX_BYTES].decode("utf-8", "replace"), str(r.url)
+            return r.status_code, buf[:max_bytes].decode("utf-8", "replace"), str(r.url)
 
 
 async def fetch_security_txt(host: str, fetch=None) -> dict:
@@ -171,14 +174,108 @@ async def security_txt(domain: str, fetch=None) -> tuple[list[dict], dict]:
     return items, det
 
 
+# ---------------- regisztráció (RDAP) ----------------
+EXPIRY_WARN_DAYS = 60
+RDAP_BASE = "https://rdap.org/domain/"
+RDAP_MAX_BYTES = 262144
+
+
+def parse_rdap(data: dict) -> dict:
+    """Az RDAP-JSON-ból a megjelenítendő mezők (dátumok ISO-szövegként)."""
+    ev = {}
+    for e in data.get("events") or []:
+        a, d = str(e.get("eventAction") or "").lower(), e.get("eventDate")
+        if d and a not in ev:
+            ev[a] = d
+    registrar = None
+    for ent in data.get("entities") or []:
+        if "registrar" in (ent.get("roles") or []):
+            for v in (ent.get("vcardArray") or [[], []])[1]:
+                if v and v[0] == "fn":
+                    registrar = v[3]
+    ns = sorted({str(n.get("ldhName") or "").lower().rstrip(".") for n in data.get("nameservers") or [] if n.get("ldhName")})
+    return {"expires": ev.get("expiration") or ev.get("registration expiration"), "registered": ev.get("registration"),
+            "changed": ev.get("last changed"), "registrar": registrar,
+            "status": [str(x) for x in (data.get("status") or [])], "ns": ns}
+
+
+async def rdap(domain: str, fetch=None) -> dict:
+    """{available: bool, error?, …parse_rdap}. A nem támogatott TLD (404) = nem elérhető, nem hiba."""
+    import json
+    from . import psl
+    reg = psl.registrable(domain)
+    try:
+        if fetch:
+            status, text, _ = await fetch(RDAP_BASE + reg)
+        else:
+            status, text, _ = await _default_fetch(RDAP_BASE + reg, "application/rdap+json", RDAP_MAX_BYTES)
+    except Exception as e:  # noqa: BLE001
+        return {"available": False, "error": type(e).__name__, "domain": reg}
+    if status in (404, 400, 501):
+        return {"available": False, "domain": reg}
+    if status != 200:
+        return {"available": False, "error": f"HTTP {status}", "domain": reg}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {"available": False, "error": "invalid JSON", "domain": reg}
+    return {"available": True, "domain": reg, **parse_rdap(data)}
+
+
+def _rdap_date(s):
+    return _parse_expires(s) if s else None
+
+
+def registration_items(r: dict, now: datetime | None = None) -> list[dict]:
+    A = "registration"
+    now = now or datetime.now(timezone.utc)
+    if not r.get("available"):
+        if r.get("error"):
+            return [_it(A, "info", f"RDAP-lekérdezés sikertelen ({r['error']}); ez nem bizonyíték semmire.",
+                        f"RDAP lookup failed ({r['error']}); this proves nothing.")]
+        return [_it(A, "info", f"Nincs RDAP-adat a(z) {r.get('domain', '')} TLD-jéhez (nem elérhető, nem hiba).",
+                    f"No RDAP data for the TLD of {r.get('domain', '')} (not available, not an error).")]
+    out = []
+    exp = _rdap_date(r.get("expires"))
+    if exp is None:
+        out.append(_it(A, "info", "Az RDAP nem közöl lejárati dátumot.", "RDAP gives no expiry date."))
+    else:
+        days = (exp - now).days
+        if days < 0:
+            out.append(_it(A, "bad", f"A domain lejárt ({exp.date()}).", f"The domain has expired ({exp.date()})."))
+        elif days <= EXPIRY_WARN_DAYS:
+            out.append(_it(A, "warn", f"A domain {days} nap múlva lejár ({exp.date()}).", f"The domain expires in {days} days ({exp.date()})."))
+        else:
+            out.append(_it(A, "ok", f"Lejárat: {exp.date()} ({days} nap).", f"Expires {exp.date()} ({days} days)."))
+    if r.get("registrar"):
+        out.append(_it(A, "info", f"Regisztrátor: {r['registrar']}.", f"Registrar: {r['registrar']}."))
+    st = r.get("status") or []
+    if st:
+        out.append(_it(A, "info", "Státuszok: " + ", ".join(st) + ".", "Status codes: " + ", ".join(st) + "."))
+        low = {x.lower().replace(" ", "") for x in st}
+        if not low & {"clienttransferprohibited", "servertransferprohibited"}:
+            out.append(_it(A, "warn", "Nincs transfer-zár (clientTransferProhibited / serverTransferProhibited).",
+                           "No transfer lock (clientTransferProhibited / serverTransferProhibited)."))
+    if r.get("ns"):
+        out.append(_it(A, "info", "Névszerverek (RDAP): " + ", ".join(r["ns"][:8]) + ".", "Name servers (RDAP): " + ", ".join(r["ns"][:8]) + "."))
+    return out
+
+
 # ---------------- összefogás ----------------
-async def analyze(domain: str, q, *, mx: list[str] | None = None, caa: list[str] | None = None, fetch=None, **_) -> dict:
+async def analyze(domain: str, q, *, mx: list[str] | None = None, caa: list[str] | None = None, fetch=None,
+                  rdap_fetch=None, **_) -> dict:
     items: list[dict] = []
     out: dict = {"v": 1}
     try:
         i, d = await security_txt(domain, fetch)
         items += i
         out["security_txt"] = d
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        r = await rdap(domain, rdap_fetch)
+        items += registration_items(r)
+        out["registration"] = r
     except Exception:  # noqa: BLE001
         pass
     out["items"] = items
