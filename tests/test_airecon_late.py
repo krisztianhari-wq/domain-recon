@@ -204,15 +204,23 @@ class CveSweepTest(unittest.TestCase):
             async def run_cve(self, hosts=None):
                 got.extend(hosts)
 
+        from app.airecon.scope import Scope
         inv = [{"host": "cdn.example.com", "alive": True}, {"host": "done.example.com", "alive": True, "cve": []},
-               {"host": "dead.example.com", "alive": False}]
-        stub = SimpleNamespace(ctx=SimpleNamespace(db=SimpleNamespace(hosts=lambda sid: inv), scan_id="s",
-                                                   engine=lambda: Eng()),
+               {"host": "dead.example.com", "alive": False},
+               {"host": "examp1e.com", "alive": True}]                  # lookalike → passive_only, kimarad
+        scope = Scope(["example.com"])
+        scope.lookalikes.add("examp1e.com")
+        stub = SimpleNamespace(ctx=SimpleNamespace(db=SimpleNamespace(hosts=lambda sid: inv,
+                                                                      update_host_fields=lambda *a: None),
+                                                   scan_id="s", engine=lambda: Eng(), scope=scope),
                                _ev=lambda kind, payload: evs.append((kind, payload["text"])))
         from app.airecon import agent as ag
-        p = mock.patch.object(ag, "CVE_SWEEP", True)
-        p.start()
-        self.addCleanup(p.stop)
+
+        async def no_ns(self, domains, limit=200):
+            return None
+        for p in (mock.patch.object(ag, "CVE_SWEEP", True), mock.patch.object(Scope, "load_ns", no_ns)):
+            p.start()
+            self.addCleanup(p.stop)
         asyncio.run(Agent._cve_sweep(stub))
         self.assertEqual(got, ["cdn.example.com"])
         self.assertIn("1 alive hosts", evs[0][1])

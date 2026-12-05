@@ -2,7 +2,9 @@
 # A portscanhez NEM kell emelt jogosultság (TCP-connect); ICMP-t nem használ.
 FROM python:3.12.14-slim-trixie
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TZ=Europe/Budapest \
-    RECON_DATA=/data PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+    RECON_DATA=/data PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    RECON_SERVER_MODE=1
+# RECON_SERVER_MODE=1: a 0.0.0.0-ra kötő kép proxy-titok (RECON_PROXY_SECRET, ≥32 karakter) nélkül el sem indul.
 RUN useradd --system --uid 10008 --home /app --shell /usr/sbin/nologin recon \
     && mkdir -p /data && chown recon:recon /data && chmod 700 /data
 WORKDIR /app

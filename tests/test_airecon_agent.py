@@ -114,6 +114,29 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(res["summary"], "Summary.")
         self.assertEqual(len(client.calls), 2)
 
+    def test_hard_budget_max_tokens_reserve_timeout(self):
+        # 0,50 USD: az első kör becsült bemenete 20k×1,25 tok × 5 $/M = 0,125; az összegzés foglalása 0,125 + 8000×25/M
+        # = 0,325 → a körre 0,05 USD marad = 2000 kimeneti token (nem a régi fix 16 000).
+        client, run_id, res = self.go([
+            resp([use(1, "inventory", intent="x", goal_id=0, filter="all", page=0)], tokens=(100_000, 0)),
+            resp([text("Summary.")], stop="end_turn"),
+        ], budget_usd=0.5)
+        self.assertAlmostEqual(client.calls[0]["max_tokens"], 2000, delta=1)
+        self.assertGreater(client.calls[0]["timeout"], 0)
+        # a második kör már nem fér bele a foglalás mellett → leáll, az összegzés a minimális kimenettel fut
+        self.assertEqual((res["status"], res["reason"]), ("partial", "budget limit"))
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(client.calls[1]["max_tokens"], ag.MIN_OUT)
+        self.assertEqual(client.calls[1]["timeout"], ag.SUMMARY_TIMEOUT)
+        self.assertEqual(res["summary"], "Summary.")
+
+    def test_budget_left_respects_parent(self):
+        root = ag.Budget(10, 30)
+        child = ag.Budget(5, 30, parent=root)
+        root.spent = 9.0
+        self.assertAlmostEqual(child.left(), 1.0)
+        self.assertLessEqual(child.max_out("claude-opus-5-5"), ag.MAX_OUT)
+
     def test_refusals_end_run(self):
         ref = resp([], stop="refusal")
         client, run_id, res = self.go([ref, ref, ref, resp([text("S")], stop="end_turn")])

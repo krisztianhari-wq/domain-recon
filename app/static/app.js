@@ -736,6 +736,13 @@ function portChip(p) {
   return `<span class="port ${cls}" data-tip="${esc(tip)}">${p.port}${p.name && p.name !== "?" ? " " + esc(p.name) : ""}</span>`;
 }
 
+// AI Recon hatókör-döntés + eredet (a szerver számolja: app/airecon/scope.py). A cím (title) az eredet-lista.
+function scopeTag(h) {
+  if (!h.scope) return "";
+  const prov = (h.provenance || []).join(", ");
+  const cls = h.scope === "active_allowed" ? "" : h.scope === "passive_only" ? " scope-passive" : " scope-review";
+  return ` · <span class="subtag${cls}" title="${esc(t("scope_title"))}: ${esc(prov || "—")}">${esc(t("scope_" + h.scope))}</span>`;
+}
 function renderHostRow(h) {
   const ports = h.ports || [];
   const cls = hostClass(h);
@@ -746,7 +753,7 @@ function renderHostRow(h) {
   return `<details class="hrow ${cls}"${open}>
     <summary>
       <span class="dot"></span>
-      <span class="hname"><b>${esc(h.host)}</b><small>${liveLabel}${h.cname ? " · CNAME " + esc(h.cname) : ""}${h.source_brute ? " · brute" : ""}${h.from_sub ? ` · <span class="subtag">${t("sub_tag")}</span>` : ""}${h.found_by === "brandefense" ? ` · <span class="subtag" title="Brandefense">BD</span>` : ""}</small></span>
+      <span class="hname"><b>${esc(h.host)}</b><small>${liveLabel}${h.cname ? " · CNAME " + esc(h.cname) : ""}${h.source_brute ? " · brute" : ""}${h.from_sub ? ` · <span class="subtag">${t("sub_tag")}</span>` : ""}${h.found_by === "brandefense" ? ` · <span class="subtag" title="Brandefense">BD</span>` : ""}${scopeTag(h)}</small></span>
       <span class="hips">${ipShort(h)}</span>
       <span class="hports">${portHtml}</span>
       <span class="hcount">${ports.length || ""}</span>

@@ -57,7 +57,7 @@ L10N = {
            "nochange": "Nincs változás az előző futáshoz képest.", "prev": "Előző futás",
            "c_host": "Host", "c_ip": "IP", "c_net": "Hálózat", "c_ports": "Portok", "c_f": "Lelet",
            "c_sev": "Súly", "c_find": "Lelet", "c_cve": "CVE", "c_intel": "KEV / EPSS",
-           "dead": "Nem élő hostok", "cdn": "CDN/felhő", "cdn_note": "CDN/felhő = a hatókör-szabály miatt nincs portscan", "noscan": "nem szkennelt",
+           "dead": "Nem élő hostok", "cdn": "CDN/felhő", "cdn_note": "CDN/felhő = a hatókör-szabály miatt nincs portscan", "sc_review": "ellenőrizendő: nincs tulajdon-bizonyíték", "sc_passive": "csak passzív (lookalike)", "sc_from": "eredet", "noscan": "nem szkennelt",
            "k_model": "Modell", "k_effort": "Erőfeszítés", "k_depth": "Max. mélység", "k_anon": "Anonimizálás",
            "k_tok": "Tokenek (be / ki / cache olvasás / írás)", "k_agents": "Ügynökök", "k_calls": "Eszközhívások",
            "k_status": "Állapot", "k_run": "Futás", "k_period": "Időszak", "yes": "be", "no": "ki",
@@ -73,7 +73,7 @@ L10N = {
            "nochange": "No changes since the previous run.", "prev": "Previous run",
            "c_host": "Host", "c_ip": "IP", "c_net": "Network", "c_ports": "Ports", "c_f": "Find.",
            "c_sev": "Sev.", "c_find": "Finding", "c_cve": "CVE", "c_intel": "KEV / EPSS",
-           "dead": "Hosts not alive", "cdn": "CDN/cloud", "cdn_note": "CDN/cloud = no port scan by scope rule", "noscan": "not scanned",
+           "dead": "Hosts not alive", "cdn": "CDN/cloud", "cdn_note": "CDN/cloud = no port scan by scope rule", "sc_review": "review: no ownership evidence", "sc_passive": "passive only (lookalike)", "sc_from": "provenance", "noscan": "not scanned",
            "k_model": "Model", "k_effort": "Effort", "k_depth": "Max depth", "k_anon": "Anonymisation",
            "k_tok": "Tokens (in / out / cache read / write)", "k_agents": "Agents", "k_calls": "Tool calls",
            "k_status": "Status", "k_run": "Run", "k_period": "Period", "yes": "on", "no": "off",
@@ -457,6 +457,15 @@ def _dt(ep) -> str:
 
 
 # ---------------------------------------------------------------- riport
+def scope_note(r: dict, L: dict) -> tuple[str, str]:
+    """Hatókör-eredet a leltár-sorhoz (app/airecon/scope.py): (jelölés, teljes sor). A bizonyíték nélküli és a
+    lookalike host jelölést kap; az eredet-lista minden hostnál látszik."""
+    sc = r.get("scope")
+    tag = L["sc_review"] if sc == "manual_approval_required" else L["sc_passive"] if sc == "passive_only" else ""
+    prov = ", ".join(r.get("provenance") or [])
+    return tag, " · ".join(x for x in (tag, f'{L["sc_from"]}: {prov}' if prov else "") if x)
+
+
 def build(scan: dict, hosts: list[dict], lang: str = "hu") -> bytes:
     _fonts()
     L = L10N.get(lang, L10N["hu"])
@@ -590,7 +599,10 @@ def build(scan: dict, hosts: list[dict], lang: str = "hu") -> bytes:
         ipcell = (ips[0] + (f" +{len(ips) - 1}" if len(ips) > 1 else "")) if ips else "—"
         if ":" in ipcell:
             ipcell = _fit(ipcell, "IBMPlexMono-400", 7.4, 29 * mm)
-        rows.append([Paragraph(E(_t(r["host"])), S["monob"] if fs else S["mono"]),
+        tag, sub = scope_note(r, L)
+        hcell = E(_t(r["host"])) + (f'<br/><font size="6.4" color="{"#8a5a00" if tag else "#7a8797"}">{E(_t(sub))}</font>'
+                                     if sub else "")
+        rows.append([Paragraph(hcell, S["monob"] if fs else S["mono"]),
                      Paragraph(E(_t(ipcell)), S["mono"]),
                      Paragraph(E(_fit(net, "Inter-400", 7.9, 34 * mm)), S["td"]),
                      Paragraph(E(_t(ports)), S["mono"]),

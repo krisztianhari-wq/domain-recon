@@ -15,7 +15,8 @@ import re
 
 from app import engine as _engine
 from app import orgip
-from app.airecon.scope import Scope, ip_class, may_portscan, normalize_target
+from app.airecon.scope import PASSIVE, Scope, ip_class, may_portscan, normalize_target
+from app.psl import registrable
 
 MAX_HOSTS_PER_CALL = 50
 MAX_FULL_SCAN_HOSTS = 20
@@ -158,7 +159,31 @@ def _row(d: dict) -> dict:
             "alive": bool(d.get("alive")), "scanned": bool(d.get("scanned")),
             "ports": [p.get("port") for p in d.get("ports") or [] if not p.get("silent")],
             "silent_ports": [p.get("port") for p in d.get("ports") or [] if p.get("silent")],
-            "findings": len(_findings(d)), "depth": Scope.depth(d), "cdn_cloud": _cdn(d)}
+            "findings": len(_findings(d)), "depth": Scope.depth(d), "cdn_cloud": _cdn(d),
+            "scope": d.get("scope"), "provenance": d.get("provenance") or []}
+
+
+async def refresh_scope(ctx: ToolContext) -> dict[str, tuple[str, list[str]]]:
+    """A hatókör-döntés újraszámolása az egész leltárra, és mentése a hostokra (`scope`, `provenance`)."""
+    hosts = ctx.db.hosts(ctx.scan_id)
+    names = [h["host"] for h in hosts if (normalize_target(h["host"]) or ("", ""))[0] == "host"]
+    await ctx.scope.load_ns(sorted(ctx.scope.roots) + [registrable(n) for n in names])
+    dec = ctx.scope.decide_all(hosts)
+    for h in hosts:
+        d, prov = dec[h["host"]]
+        if h.get("scope") != d or (h.get("provenance") or []) != prov:
+            ctx.db.update_host_fields(ctx.scan_id, h["host"], {"scope": d, "provenance": prov})
+    return dec
+
+
+async def _gate(ctx: ToolContext, hosts: list[str]) -> tuple[list[str], list[dict]]:
+    """Aktív ellenőrzés előtti kapu: a `passive_only` (lookalike) host kimarad. A bizonyíték nélküli
+    (`manual_approval_required`) Krisz döntése szerint fut, de jelölve marad a leltárban és a riportban."""
+    dec = await refresh_scope(ctx)
+    ok = [h for h in hosts if dec.get(h, (PASSIVE, []))[0] != PASSIVE]
+    skipped = [{"target": h, "reason": "scope: passive_only (lookalike domain, not owned by the seeds' organisation); "
+                                       "active checks are not allowed"} for h in hosts if h not in ok]
+    return ok, skipped
 
 
 def _pick_hosts(ctx: ToolContext, names: list[str]) -> tuple[list[str], list[dict]]:
@@ -301,6 +326,8 @@ async def _lookalike(ctx, a):
     res = await ctx.engine().run_lookalike(n[1])
     if not res:
         return {"error": "lookalike scan failed"}
+    ctx.scope.lookalikes.update(registrable(r["domain"]) for r in res["registered"]
+                                if registrable(r["domain"]) not in ctx.scope.roots)
     return {"domain": res["domain"], "tried": res["tried"], "registered_total": len(res["registered"]),
             "registered": res["registered"][:40]}
 
@@ -326,6 +353,7 @@ async def _ext(ctx, kind, a):
 async def _org_ip(ctx, a):
     r = await orgip.discover(a["query"])
     pref = r.get("prefixes") or []
+    ctx.scope.add_org_prefixes(p.get("prefix") for p in pref if p.get("prefix"))   # Krisz: a RIPE-prefix aktív
     return {"orgs": (r.get("orgs") or [])[:10], "asns": (r.get("asns") or [])[:20], "prefix_total": len(pref),
             "prefixes": [{k: p.get(k) for k in ("prefix", "netname", "cc", "kind", "source")} for p in pref[:60]],
             "notes": r.get("notes") or []}
@@ -370,6 +398,8 @@ async def _port_scan(ctx, a):
         return {"error": "profile 'full' is disabled for this run (it can take hours per filtered host); "
                          "use 'common'"}
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    hosts, gated = await _gate(ctx, hosts)
+    skipped += gated
     if a["profile"] == "full" and len(hosts) > MAX_FULL_SCAN_HOSTS:
         skipped += [{"target": h, "reason": f"profile 'full' is limited to {MAX_FULL_SCAN_HOSTS} hosts"}
                     for h in hosts[MAX_FULL_SCAN_HOSTS:]]
@@ -389,18 +419,24 @@ async def _port_scan(ctx, a):
 
 async def _cve(ctx, a):
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    hosts, gated = await _gate(ctx, hosts)
+    skipped += gated
     await ctx.engine().run_cve(hosts=hosts)
     return _phase_result(ctx, hosts, skipped)
 
 
 async def _svc(ctx, a):
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    hosts, gated = await _gate(ctx, hosts)
+    skipped += gated
     await ctx.engine().run_svc(hosts=hosts)
     return _phase_result(ctx, hosts, skipped)
 
 
 async def _disco(ctx, a):
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    hosts, gated = await _gate(ctx, hosts)
+    skipped += gated
     await ctx.engine().run_disco(hosts=hosts)
     return _phase_result(ctx, hosts, skipped)
 

@@ -57,6 +57,8 @@ const I18N = {
     // lista
     f_all: "Mind", f_live: "Élő", f_exposed: "Kitett", f_cve: "CVE", f_svc: "Eszközök", f_takeover: "Takeover", f_sub: "Aldomén", f_dead: "Nem élő",
     sub_tag: "aldomén",
+    scope_title: "Hatókör-eredet", scope_active_allowed: "saját", scope_manual_approval_required: "⚑ ellenőrizendő",
+    scope_passive_only: "csak passzív",
     filter_ph: "Szűrés hostnévre / IP-re / ASN-re / szolgáltatásra…",
     col_graph: "Gráf", col_md: "Jelentés", col_xlsx: "XLSX", col_export_json: "JSON", col_export_csv: "CSV",
     none: "Nincs találat.", no_hosts: "Nincs host.",
@@ -147,6 +149,8 @@ const I18N = {
     x_brute: "DNS brute (prefix wordlist)", x_private: "Include private IPs",
     f_all: "All", f_live: "Live", f_exposed: "Exposed", f_cve: "CVE", f_svc: "Tools", f_takeover: "Takeover", f_sub: "Subdomain", f_dead: "Dead",
     sub_tag: "subdomain",
+    scope_title: "Scope provenance", scope_active_allowed: "owned", scope_manual_approval_required: "⚑ review",
+    scope_passive_only: "passive only",
     filter_ph: "Filter by host / IP / ASN / service…",
     col_graph: "Graph", col_md: "Report", col_xlsx: "XLSX", col_export_json: "JSON", col_export_csv: "CSV",
     none: "No matches.", no_hosts: "No hosts.",

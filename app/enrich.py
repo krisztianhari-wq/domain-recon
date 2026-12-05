@@ -176,9 +176,17 @@ def takeover_candidate(cname: str | None) -> tuple[str, str] | None:
         return None
     c = cname.lower().rstrip(".")
     for sub, svc, _fp in TAKEOVER:
-        if sub in c:
+        if _takeover_match(c, sub):
             return svc, c
     return None
+
+
+def _takeover_match(c: str, sub: str) -> bool:
+    """Utótag-illesztés címkehatáron: a `github.io.attacker.example` NEM GitHub Pages (régen `sub in c` volt).
+    A pont nélküli minta (`s3-website`) egy címke eleje, és csak `*.amazonaws.com` alatt számít."""
+    if "." in sub:
+        return c == sub or c.endswith("." + sub)
+    return c.endswith(".amazonaws.com") and any(lbl.startswith(sub) for lbl in c.split(".")[:-2])
 
 
 def takeover_fingerprint(service: str) -> str | None:

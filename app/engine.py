@@ -75,6 +75,19 @@ def is_public(ip: str) -> bool:
     return a.is_global and not a.is_multicast
 
 
+MAX_SCAN_IPS = 4   # egy host legfeljebb ennyi címét szkenneljük (round-robin DNS / sok AAAA ellen)
+
+
+def scan_ips(ips: list[str], limit: int = MAX_SCAN_IPS) -> list[str]:
+    """A szkennelendő címek: IPv4 és IPv6 felváltva (így mindkét család sorra kerül), legfeljebb `limit` darab."""
+    v4 = [i for i in dict.fromkeys(ips) if ":" not in i]
+    v6 = [i for i in dict.fromkeys(ips) if ":" in i]
+    out = []
+    for k in range(max(len(v4), len(v6))):
+        out += [x[k] for x in (v4, v6) if k < len(x)]
+    return out[:limit]
+
+
 def scannable(ip: str, allow_private: bool) -> bool:
     try:
         a = ipaddress.ip_address(ip)
@@ -528,9 +541,11 @@ class Engine:
                         d["tech"] = sorted({t for p in ports_out for t in p.get("tech", [])})
                         d["exposed_flags"] = self._exposed_flags(ports_out)
                         if ports_out and ips:
+                            # a további (GET-es) ellenőrzés oda megy, ahol a szkenner nyitott portot talált
+                            first = ports_out[0].get("ip") or ips[0]
                             try:
                                 d["vuln"] = await vulncheck.exposed_checks(
-                                    client, host, ips[0], [p["port"] for p in ports_out], timeout=self.ftimeout)
+                                    client, host, first, [p["port"] for p in ports_out], timeout=self.ftimeout)
                             except Exception:  # noqa: BLE001
                                 d["vuln"] = []
                             web = vulncheck._web_scheme_for([p["port"] for p in ports_out])
@@ -540,20 +555,21 @@ class Engine:
                             # app-higiénia (OIDC-metaadat + security-fejlécek/cookie + opc. open-redirect)
                             try:
                                 extra = await oidccheck.app_findings(
-                                    client, host, ips[0], [p["port"] for p in ports_out], timeout=self.ftimeout)
+                                    client, host, first, [p["port"] for p in ports_out], timeout=self.ftimeout)
                                 if extra:
                                     d.setdefault("vuln", []).extend(extra)
                             except Exception:  # noqa: BLE001
                                 pass
                             # kvantum-reziliencia minden nyitott TLS-portra (max PQ_MAX_PORTS). Az első
                             # (443 előnyben) a d["pq"], a többi a d["pq"]["others"] listába kerül.
+                            port_ip = {p["port"]: p.get("ip") or first for p in ports_out}
                             tls_open = sorted({p["port"] for p in ports_out if p["port"] in TLS_PORTS},
                                               key=lambda x: (x != 443, x))[:PQ_MAX_PORTS]
                             res_pq = []
                             for tp in tls_open:
                                 async with self._gsem:
                                     try:
-                                        res_pq.append(await pqscan.assess(host, ips[0], tp, timeout=self.ftimeout))
+                                        res_pq.append(await pqscan.assess(host, port_ip[tp], tp, timeout=self.ftimeout))
                                     except Exception:  # noqa: BLE001
                                         pass
                             if res_pq:
@@ -590,27 +606,35 @@ class Engine:
             _ENGINES.pop(self.id, None)
 
     async def _scan_host(self, host: str, ips: list[str]) -> list[dict]:
+        """A host MINDEN (legfeljebb MAX_SCAN_IPS) címét szkenneli, IPv4-et és IPv6-ot vegyesen (régen csak ips[0]-t,
+        így a második A-rekord vagy az AAAA kimaradt). Portonként egy sor: az ujjlenyomat az első olyan címről jön,
+        ahol nyitott; az `ip` mező ezt, az `ips` az összes ilyen címet mutatja."""
+        ips = scan_ips(ips)
         if not ips:
             return []
-        ip = ips[0]
-        if ip in self._ip_ports:
-            open_ports = self._ip_ports[ip]
-        else:
-            open_ports = await self._scan_ip(ip)
-            self._ip_ports[ip] = open_ports
+        where: dict[int, list[str]] = {}
+        for ip in ips:
+            if ip not in self._ip_ports:
+                self._ip_ports[ip] = await self._scan_ip(ip)
+            for p in self._ip_ports[ip]:
+                where.setdefault(p, []).append(ip)
         out: list[dict] = []
         fsem = asyncio.Semaphore(min(self.pc, 6))
 
         async def one(p: int):
             async with fsem, self._gsem:
                 self._check()
+                ip = where[p][0]
                 info = await fp.fingerprint(host, ip, p, timeout=self.ftimeout)
                 info["name"] = svc(p)
                 info["expected"] = p in EXPECTED_WEB
                 info["tech"] = (info.get("http") or {}).get("tech", [])
+                info["ip"] = ip
+                if len(where[p]) > 1:
+                    info["ips"] = where[p]
                 out.append(info)
 
-        await asyncio.gather(*(one(p) for p in open_ports))
+        await asyncio.gather(*(one(p) for p in where))
         out.sort(key=lambda x: x["port"])
         return out
 

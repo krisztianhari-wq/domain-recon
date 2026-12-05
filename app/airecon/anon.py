@@ -13,6 +13,7 @@ import ipaddress
 import re
 
 from app.airecon.scope import normalize_target
+from app.psl import registrable
 
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 _FAKE_NET = ipaddress.ip_network("198.18.0.0/15")
@@ -29,8 +30,8 @@ def _unmapped(ip: str) -> str:
 
 
 def base_domain(host: str) -> str:
-    parts = host.lower().strip(".").split(".")
-    return ".".join(parts[-2:])
+    """Regisztrálható domain (Public Suffix-alapon): example.co.uk, nem `co.uk` (2026-12-05)."""
+    return registrable(host)
 
 
 class Anonymizer:

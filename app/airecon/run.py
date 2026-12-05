@@ -74,8 +74,8 @@ async def _carry_over(db, store: Store, run_id: str, engine) -> str:
     seen: dict[str, tuple[dict, str]] = {}
     for p in prevs:                                  # az újabb futás rekordja nyer
         for h in db.hosts(p["id"]):
-            if h.get("alive") and h["host"] not in seen:
-                seen[h["host"]] = (h, "previous_run")
+            if h.get("alive") and h["host"] not in seen:   # a lookalike jelölés is visszatér (passzív marad)
+                seen[h["host"]] = (h, "lookalike" if h.get("scope") == "passive_only" else "previous_run")
     classic_hosts = []
     for c in classic:
         for h in db.hosts(c["id"]):

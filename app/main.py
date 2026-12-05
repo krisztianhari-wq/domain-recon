@@ -49,12 +49,16 @@ KEEP = int(os.getenv("RECON_KEEP", "60"))
 MAX_BODY = 4096
 IMPORT_MAX = int(os.getenv("RECON_IMPORT_MAX", str(8 * 1024 * 1024)))   # XLS/CSV-import feltöltési korlát
 PROXY_SECRET = os.getenv("RECON_PROXY_SECRET", "")   # ha be van állítva, csak a Caddy X-Recon-Proxy fejlécét fogadjuk el
-# Szerver/proxy-mód: RECON_ALLOWED_HOSTS vagy RECON_PROXY_SECRET be van állítva (a helyi futtatásnál egyik sincs).
-# Ilyenkor a hiányzó/rövid titok végzetes (nincs fail-open).
-SERVER_MODE = bool(ALLOWED or PROXY_SECRET)
+# Szerver/proxy-mód: RECON_ALLOWED_HOSTS vagy RECON_PROXY_SECRET be van állítva (a helyi futtatásnál egyik sincs),
+# vagy RECON_SERVER_MODE=1 – ezt a Docker-kép alapból beállítja, mert 0.0.0.0-ra köt (a Caddy a Docker-hálózaton éri el).
+# Ilyenkor a hiányzó/rövid titok végzetes (nincs fail-open): a kiadott porttal, env nélkül indított kép nem lesz nyitott.
+FORCE_SERVER = os.getenv("RECON_SERVER_MODE", "").strip().lower() in ("1", "true", "yes")
+SERVER_MODE = bool(ALLOWED or PROXY_SECRET or FORCE_SERVER)
 if SERVER_MODE and len(PROXY_SECRET) < 32:
     raise SystemExit("RECON_PROXY_SECRET must be set to at least 32 characters in server mode "
-                     "(RECON_ALLOWED_HOSTS / RECON_PROXY_SECRET is set); refusing to start without the proxy gate.")
+                     "(RECON_ALLOWED_HOSTS / RECON_PROXY_SECRET / RECON_SERVER_MODE is set; the Docker image sets "
+                     "RECON_SERVER_MODE=1); refusing to start without the proxy gate. For a local, loopback-only "
+                     "container use RECON_SERVER_MODE=0 and publish the port on 127.0.0.1 only.")
 # Privát/belső IP szkennelése: helyben alapból engedett, szerver-módban alapból tiltott; RECON_ALLOW_PRIVATE=1/0 felülírja.
 ALLOW_PRIVATE = os.getenv("RECON_ALLOW_PRIVATE", "0" if SERVER_MODE else "1").strip().lower() in ("1", "true", "yes")
 

@@ -29,6 +29,20 @@ class GuardTest(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, env)
             self.assertIn("RECON_PROXY_SECRET", r.stderr)
 
+    def test_docker_image_requires_secret(self):
+        # a Dockerfile RECON_SERVER_MODE=1-et állít: env nélkül (kiadott porttal) nem indulhat el védtelenül
+        with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as f:
+            df = f.read()
+        self.assertIn("RECON_SERVER_MODE=1", df)
+        r = _import({"RECON_SERVER_MODE": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("RECON_PROXY_SECRET", r.stderr)
+        r = _import({"RECON_SERVER_MODE": "1", "RECON_PROXY_SECRET": "a" * 32})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.split(), ["True", "False"])
+        r = _import({"RECON_SERVER_MODE": "0"})
+        self.assertEqual(r.stdout.split(), ["False", "True"])
+
     def test_server_mode_private_off_by_default(self):
         env = {"RECON_ALLOWED_HOSTS": "x.example", "RECON_PROXY_SECRET": "a" * 32}
         r = _import(env)

@@ -62,6 +62,22 @@ Domain-feltérképező: aldomének (CT + passzív források) → DNS → (aktív
 - Exportok hostonként tagolva (figyelmet igénylő → élő → nem élő). XLSX: host×port soronként, host-mező minden sorban (a sávozás miatt), HTTP-státusz színkód, fagyasztás+szűrő; de-brandelt paletta (#0E2733 fejléc, #0B8FA0 akcent) – nem céges színek.
 - Biztonság (AUDIT.md): CSV-képletinjekció (`_csv_safe`), SSRF (loopback/link-local/169.254 soha), `RECON_MAX_HOSTS=750`, `RECON_MAX_SOCKETS=512`, domain-hosszkorlát (ReDoS), SQL oszlopnév-fehérlista, `RECON_PROXY_SECRET` (`X-Recon-Proxy`) mélységi védelem, `RECON_ALLOWED_HOSTS`. CSP `style-src 'self' 'unsafe-inline'` (dinamikus sávok).
 
+- **Átnézés 2026-12-05, első javítási kör (v0.21.0, `docs/codex-review-2026-12-05.md` A1–A6):**
+  - Hatókör-kapu (`airecon/scope.py` `Scope.decide_all`, `tools.refresh_scope`/`_gate`): minden host `scope` + `provenance` mezőt kap.
+    `active_allowed` = a seed **regisztrált domainje** alá esik (`app/psl.py`), vagy bizonyíték: `ct_san` (TLS-SAN egy seed-domainnel közös
+    tanúsítványban; a wildcard egy szintet fed), `shared_ns` (közös saját NS; a nagy DNS-szolgáltatók `_SHARED_DNS` nem számítanak),
+    `previous_run`/`classic_scan`/`import` (Brandefense), `shared_ip` (nem CDN/felhős közös IP aktív hosttal), `org_prefix` (org_ip_lookup RIPE-prefix).
+    **Krisz döntése:** a bizonyíték nélküli host (`manual_approval_required`, eredet `lead:<found_by>`) aktívan is vizsgálható, de jelölve
+    (leltár: `scopeTag()`, AI-PDF: `aipdf.scope_note`); **csak a lookalike `passive_only`** – port/CVE/eszköz/tartalom és a záró CVE-söprés kihagyja.
+    A `found_by="seed"` NEM bizonyíték (az eszközök szülő nélküli felvételnél is ezt írják). A lookalike jelölés `found_by=lookalike`-kal tér vissza a következő futásba.
+  - Takeover: `enrich._takeover_match` utótag-illesztés címkehatáron (`github.io.attacker.example` nem GitHub Pages).
+  - Docker: a kép `RECON_SERVER_MODE=1`-et állít → proxy-titok (≥32) nélkül el sem indul; helyi, loopback-konténerhez `RECON_SERVER_MODE=0`.
+  - Kemény AI-keret (`agent.py`): `max_tokens` a hátralévő keretből (legrosszabb ár, `worst_price`), az összegzés (`SUMMARY_OUT`) előre foglalva,
+    `MIN_OUT` alatt nincs új kör, minden hívásnak `timeout` (`CALL_TIMEOUT`, összegzés `SUMMARY_TIMEOUT`); alagens a foglalás nélküli maradékból kap.
+  - Több IP: `engine.scan_ips` – IPv4/IPv6 felváltva, max `MAX_SCAN_IPS`=4; portonként `ip` (és több címnél `ips`); a GET-es ellenőrzés oda megy, ahol nyitott.
+  - Anonimizálás: `anon.base_domain` = `psl.registrable` (beépített, minimális kétszintű utótag-lista; bővíthető).
+  - Tesztek: `tests/test_scope_gate.py`, `tests/test_review_fixes.py`, `test_airecon_agent` (keret), `test_main_guard` (Docker).
+
 ## Buktatók
 - **DNS nagy válasz (v0.12.2):** a `netchecks._dns_query_sync` mostantól **EDNS0 OPT** rekordot küld (4096-os UDP buffer) és **TC-bitnél TCP-fallbackre** vált. Enélkül a >512 bájtos apex-TXT (SPF + verification tokenek együtt) csonkult → üres válasz → `spf_ok=False` ÁLNEGATÍV, miközben a DMARC (külön, rövid néven) megvolt. A Yettel-csoport 11 domainjéből 10-et érintett. Teszt: `tests/test_netchecks.py` (hamis socket, nincs hálózat).
 - `/healthz` minden Host- és proxy-titok-ellenőrzés előtt átmegy, különben a konténer belső healthcheckje (Host: localhost) 400 → unhealthy.
