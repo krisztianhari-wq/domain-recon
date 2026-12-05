@@ -14,7 +14,7 @@ import json
 import re
 
 from app import engine as _engine
-from app import orgip
+from app import orgip, takeover
 from app.airecon.scope import PASSIVE, Scope, ip_class, may_portscan, normalize_target
 from app.psl import registrable
 
@@ -120,6 +120,14 @@ TOOLS = [
     {"name": "exposed_tools",
      "description": "Identify exposed AI, low-code and monitoring tools (Ollama, Open WebUI, Flowise, Langflow, n8n, "
                     "Grafana, Prometheus, Portainer, ...) on the given hosts: version, open access, known CVEs.",
+     "input_schema": _schema({"hosts": _HOSTS})},
+    {"name": "takeover_verify",
+     "description": "Subdomain-takeover check with provider-specific rules (GitHub Pages, Heroku, S3, Azure, Fastly, Netlify, "
+                    "Shopify, ...): CNAME target (NXDOMAIN) plus one GET for the provider's error page. Status per host: "
+                    "likely_claimable | provider_error_page | dangling | not_claimable | inconclusive (inconclusive is NOT "
+                    "'safe'). Also returns NS/MX delegation problems (name server or mail host that does not resolve or "
+                    "sits on an unregistered domain) for the registrable domains of the given hosts. DNS and GET only; "
+                    "nothing is claimed or registered.",
      "input_schema": _schema({"hosts": _HOSTS})},
     {"name": "content_discovery",
      "description": "Service-aware path/content discovery on the given hosts (GET only, baseline-404 aware): probes a "
@@ -453,11 +461,24 @@ async def _disco(ctx, a):
     return _phase_result(ctx, hosts, skipped)
 
 
+async def _takeover(ctx, a):
+    hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    hosts, gated = await _gate(ctx, hosts)
+    skipped += gated
+    res = await ctx.engine().verify_takeover(hosts)
+    doms = sorted({registrable(h) for h in hosts})[:5]
+    deleg = []
+    for dom in doms:
+        for r in await takeover.delegation_check(dom):
+            deleg.append({"domain": dom, **r})
+    return {"hosts": res, "delegation": deleg, "skipped": skipped}
+
+
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
              "dns_probe": _dns_probe, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
              "cloud_buckets": lambda c, a: _ext(c, "cloud", a), "code_search": lambda c, a: _ext(c, "code", a),
              "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
-             "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco}
+             "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco, "takeover_verify": _takeover}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:

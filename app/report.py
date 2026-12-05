@@ -492,6 +492,22 @@ def _pq_summary_txt(hosts: list[dict], lang: str = "hu") -> str:
     return txt
 
 
+def _tk_txt(t: dict, lang: str = "hu") -> str:
+    """A takeover-állapot szövege (status mezővel az új, ahol nincs, a régi confirmed/suspected)."""
+    st = t.get("status")
+    if not st:
+        return ("confirmed" if lang == "en" else "megerősítve") if t.get("confirmed") else ("suspected" if lang == "en" else "gyanús")
+    hu = {"likely_claimable": "valószínűleg lefoglalható", "provider_error_page": "szolgáltatói hibaoldal",
+          "dangling": "lógó CNAME", "not_claimable": "nem lefoglalható", "inconclusive": "nem eldönthető"}
+    return st.replace("_", " ") if lang == "en" else hu.get(st, st)
+
+
+def _deleg_txt(p: dict, lang: str = "hu") -> str:
+    """NS/MX-takeover jelzések (csak ha vannak): `kind:cél (állapot)`."""
+    items = [f"{d['kind'].upper()} {d['target']} ({_tk_txt(d, lang)})" for d in (p.get("delegation") or [])]
+    return "; ".join(items)
+
+
 def _dnssec_txt(p: dict, lang: str = "hu") -> str:
     """„✓ van — KSK ECDSAP256SHA256, ZSK RSASHA256 1024 ⚠ gyenge” – a DNSSEC-algoritmusokkal."""
     en = lang == "en"
@@ -548,7 +564,7 @@ def _host_md(h: dict) -> str:
         t = h["takeover"]
         lines.append("")
         lines.append(f"**Lehetséges takeover:** {t['service']} → {t.get('cname','')} "
-                     f"({'megerősítve' if t.get('confirmed') else 'gyanús'})")
+                     f"({_tk_txt(t)})" + (f" — {t['evidence']}" if t.get("evidence") else ""))
     # kitettség
     if h.get("exposed_flags"):
         lines.append("")
@@ -662,6 +678,8 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
     L.append(f"- **NS:** " + (", ".join(p["ns"]) if p.get("ns") else "—"))
     L.append(f"- **MTA-STS:** {ok(p.get('mta_sts'))} · **TLS-RPT:** {ok(p.get('tls_rpt'))} · **BIMI:** {ok(p.get('bimi'))}")
     L.append(f"- **DNSSEC:** {_dnssec_txt(p, 'hu')}")
+    if p.get("delegation"):
+        L.append(f"- **NS/MX takeover-gyanú:** {_deleg_txt(p)}")
     ext_l = _ext_lines(scan, "hu")
     if ext_l:
         L.append("")
@@ -982,7 +1000,7 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
     if h.get("takeover") and h["takeover"].get("service"):
         tk = h["takeover"]
         out.append(f'<p class="warn"><b>{t["takeover"]}:</b> {E(tk["service"])} → {E(tk.get("cname",""))} '
-                   f'({t["confirmed"] if tk.get("confirmed") else t["suspected"]})</p>')
+                   f'({E(_tk_txt(tk, lang))})</p>')
     _find_list(ver_cves, t["cve_ver"])
     _find_list(fp_cves, t["cve_fp"])
     _find_list(h.get("vuln") or [], t["vuln"])
@@ -1063,7 +1081,8 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
                    f'<li>MX: {E(", ".join(p.get("mx") or [])) or t["none"]}</li>'
                    f'<li>NS: {E(", ".join(p.get("ns") or [])) or "—"}</li>'
                    f'<li>MTA-STS: {ok(p.get("mta_sts"))}</li><li>TLS-RPT: {ok(p.get("tls_rpt"))}</li>'
-                   f'<li>BIMI: {ok(p.get("bimi"))}</li><li>DNSSEC: {E(_dnssec_txt(p, lang))}</li></ul>')
+                   f'<li>BIMI: {ok(p.get("bimi"))}</li><li>DNSSEC: {E(_dnssec_txt(p, lang))}</li>'
+                   + (f'<li class="warn">NS/MX takeover: {E(_deleg_txt(p, lang))}</li>' if p.get("delegation") else "") + '</ul>')
         ext_l = _ext_lines(scan, lang)
         if ext_l:
             posture += (f'<h2>{"Extended discovery" if lang == "en" else "Bővített felderítés"}</h2><ul class="post">'

@@ -561,6 +561,10 @@ function hasSvc(h) { return !!(h.svc && h.svc.length); }
 function svcNotable(h) { return !!(h.svc && h.svc.some(x => ["critical", "high"].includes(x.severity))); }
 function discoNotable(h) { return !!(h.disco && h.disco.some(x => ["critical", "high", "medium"].includes(x.severity))); }
 function isExposed(h) { return !!((h.exposed_flags && h.exposed_flags.length) || (h.vuln && h.vuln.length) || (h.cve && h.cve.length) || svcNotable(h) || discoNotable(h)); }
+function tkLabel(tk) {
+  if (!tk.status) return tk.confirmed ? t("confirmed") : t("suspected");
+  return tk.status.replace(/_/g, " ");
+}
 function hasTakeover(h) { return h.takeover && h.takeover.service; }
 
 function renderStats() {
@@ -640,8 +644,9 @@ function renderPosture(s) {
   $("#postgrid").innerHTML = cells;
   const wc = s.wildcard || [];
   const note = $("#wildcardnote");
-  note.textContent = wc.length ? t("wildcard_warn", wc.join(", ")) : "";
-  note.classList.toggle("hide", !wc.length);
+  const dg = (p.delegation || []).map(d => `${d.kind.toUpperCase()} ${d.target} (${d.status.replace(/_/g, " ")})`).join("; ");
+  note.textContent = (wc.length ? t("wildcard_warn", wc.join(", ")) : "") + (dg ? (wc.length ? " · " : "") + "NS/MX takeover: " + dg : "");
+  note.classList.toggle("hide", !(wc.length || dg));
 }
 
 function matchFilter(h, q) {
@@ -696,7 +701,7 @@ function worstVuln(h) {
 }
 function badges(h) {
   let b = "";
-  if (hasTakeover(h)) { const st = h.takeover.confirmed ? t("confirmed") : t("suspected"); b += `<span class="bdg bad" data-tip="${esc(explainRec("takeover"))}">takeover: ${esc(h.takeover.service)} (${st})</span>`; }
+  if (hasTakeover(h)) { const st = tkLabel(h.takeover); b += `<span class="bdg bad" data-tip="${esc(explainRec("takeover"))}">takeover: ${esc(h.takeover.service)} (${st})</span>`; }
   (h.cve || []).forEach(v => { const c = cvex(v); b += `<span class="bdg ${SEVCLS[v.severity] || "bad"}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}${c}</span>`; });
   (h.vuln || []).forEach(v => { b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}</span>`; });
   (h.svc || []).forEach(v => { const c = cvex(v); const vs = v.version ? " " + esc(v.version) : ""; b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.product)}${vs}${c}</span>`; });
@@ -808,7 +813,7 @@ function renderDetail(h) {
     + "</table></div>" : (h.ips || []).length ? `<div class="kv"><b>${t("d_ips")}:</b> ${esc(h.ips.join(", "))}</div>` : "";
 
   const tk = hasTakeover(h) ? `<div class="kv" data-tip="${esc(explainRec("takeover"))}"><b>${t("d_takeover")}:</b>
-     ${esc(h.takeover.service)} → ${esc(h.takeover.cname)} · ${h.takeover.confirmed ? t("confirmed") : t("suspected")}</div>` : "";
+     ${esc(h.takeover.service)} → ${esc(h.takeover.cname)} · ${tkLabel(h.takeover)}${h.takeover.evidence ? " · " + esc(h.takeover.evidence) : ""}</div>` : "";
   const tech = (h.tech && h.tech.length) ? `<div class="kv"><b>${t("d_tech")}:</b> ${h.tech.map(x => `<span class="tag">${esc(x)}</span>`).join(" ")}</div>` : "";
   const fav = (h.favicon && h.favicon.hash != null) ? `<div class="kv" data-tip="${esc(explainRec("favicon"))}"><b>Favicon hash:</b> <code>${esc(h.favicon.hash)}</code>
      · <a href="https://www.shodan.io/search?query=${encodeURIComponent("http.favicon.hash:" + h.favicon.hash)}" target="_blank" rel="noopener noreferrer">Shodan</a></div>` : "";

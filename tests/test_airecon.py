@@ -240,6 +240,7 @@ class DnsProbeTest(unittest.TestCase):
             return None
         with mock.patch.object(eng.sources, "gather", gather), mock.patch.object(eng.enrich, "detect_wildcard", wc), \
                 mock.patch.object(eng.Engine, "_resolve", resolve), \
+                mock.patch.object(eng.takeover, "target_nxdomain", none), \
                 mock.patch.object(eng.enrich, "reverse_dns", none), mock.patch.object(eng.enrich, "asn_lookup", none):
             run(self.env.ctx.engine()._discover(["example.com"], extra={"ai_depth": 1}))
             run(self.env.ctx.engine().add_hosts(["dev.example.com"], [], extra={"ai_depth": 1}))
