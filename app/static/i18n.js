@@ -272,7 +272,7 @@ const EXPLAIN = {
       wildcard: "A domain „*.” rekordja bármely aldomént feloldja — a találat lehet, hogy nem valódi host.",
       exposed: "Kockázatos szolgáltatás kívülről elérhető — érdemes tűzfal mögé tenni.",
       cve: "Ismert kritikus CVE a detektált termék/verzió alapján (fejléc). Verzió-alapú jelzés, nem kihasználás — a verzióegyezés nem bizonyít kihasználhatóságot.",
-      pq: "A TLS kulcscseréje kvantum-biztos-e. Klasszikus (RSA/ECDHE) esetén a ma lehallgatott forgalom később kvantumgéppel visszafejthető (harvest-now, decrypt-later); a hibrid ML-KEM ez ellen véd. Minden nyitott TLS-portot mér (hostonként max. 6). „Gyenge tanúsítvány”: 2048 bitnél rövidebb RSA-kulcs vagy MD5/SHA-1 aláírás – ez már ma is gyenge, kvantumgép nélkül is.",
+      pq: "A TLS kulcscseréje kvantum-biztos-e. Klasszikus (RSA/ECDHE) esetén a ma lehallgatott forgalom később kvantumgéppel visszafejthető (harvest-now, decrypt-later); a hibrid ML-KEM ez ellen véd. Minden nyitott TLS-, STARTTLS- (SMTP/IMAP/POP3) és SSH-portot mér (hostonként max. 6). A próba mai böngészőt utánoz (X25519MLKEM768 + x25519 kulcsrész); a „támogatja, de nem ezt választja” azt jelenti, hogy a szerver tud PQ-t, de a böngésző klasszikus csoportot kap; a „nem eldönthető” időtúllépés, eldobás vagy váratlan alert – ez sosem számít klasszikusnak. „Gyenge tanúsítvány”: 2048 bitnél rövidebb RSA-kulcs vagy MD5/SHA-1 aláírás – ez már ma is gyenge, kvantumgép nélkül is.",
     },
     en: {
       spf: "SPF – which servers may send mail for the domain (anti-spoofing).",
@@ -292,7 +292,7 @@ const EXPLAIN = {
       wildcard: "The domain's “*.” record resolves any subdomain — a hit may not be a real host.",
       exposed: "A risky service is reachable externally — consider putting it behind a firewall.",
       cve: "A known critical CVE based on the detected product/version (from headers). Version-based signal, not exploitation — a version match does not prove exploitability.",
-      pq: "Whether the TLS key exchange is quantum-safe. With classical (RSA/ECDHE) traffic captured today can be decrypted later by a quantum computer (harvest-now, decrypt-later); hybrid ML-KEM protects against this. Every open TLS port is measured (max. 6 per host). “Weak certificate”: RSA key shorter than 2048 bits or an MD5/SHA-1 signature – weak today, even without a quantum computer.",
+      pq: "Whether the TLS key exchange is quantum-safe. With classical (RSA/ECDHE) traffic captured today can be decrypted later by a quantum computer (harvest-now, decrypt-later); hybrid ML-KEM protects against this. Every open TLS port, STARTTLS port (SMTP/IMAP/POP3) and SSH port is measured (max. 6 per host). The probe imitates a current browser (X25519MLKEM768 + x25519 key share); “supported but not selected” means the server speaks PQ but a browser still gets a classical group; “inconclusive” means timeout, drop or an unexpected alert – never counted as classical. “Weak certificate”: RSA key shorter than 2048 bits or an MD5/SHA-1 signature – weak today, even without a quantum computer.",
     },
   },
 };

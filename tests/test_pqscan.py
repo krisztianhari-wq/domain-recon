@@ -87,7 +87,8 @@ class CertTest(unittest.TestCase):
 
     def test_assess_reports_auth(self):
         der = _cert(RSA, SHA1RSA, rsa_bits=1024)
-        with mock.patch.object(pqscan, "_probe_groups_sync", return_value=("hrr", 4588)), \
+        sh = {"status": "serverhello", "group": 0x11EC, "share_len": 1120}
+        with mock.patch.object(pqscan, "_probe_sync", return_value=sh), \
                 mock.patch.object(pqscan, "_fetch_cert_sync", return_value=(der, "TLSv1.3")):
             r = asyncio.run(pqscan.assess("a.example", "192.0.2.1", 443))
         self.assertEqual((r["verdict"], r["auth"], r["kex"]["group"]), ("hybrid", "weak", "X25519MLKEM768"))
@@ -167,18 +168,18 @@ class ReportTest(unittest.TestCase):
         self.assertIn("weak certificate", lines[1])
 
     def test_summary(self):
-        self.assertEqual(report._pq_summary(_hosts()), {"ports": 3, "hybrid": 1, "classical": 2, "weak_cert": 1})
-        self.assertIn("1/3 TLS-port", report._pq_summary_txt(_hosts(), "hu"))
+        self.assertEqual(report._pq_summary(_hosts()), {"ports": 3, "hybrid": 1, "classical": 2, "weak_cert": 1, "pq_supported": 0, "undecided": 0})
+        self.assertIn("1/3 port (TLS/STARTTLS/SSH)", report._pq_summary_txt(_hosts(), "hu"))
 
     def test_exports(self):
         scan = {"id": "s1", "domain": "example.com", "posture": {"dnssec": True, "dnssec_algs": [
             {"alg": 13, "name": "ECDSAP256SHA256", "status": "classical"}]}}
         md = report.build_markdown(scan, _hosts())
-        self.assertIn("**Kvantum-reziliencia:** 1/3 TLS-port", md)
+        self.assertIn("**Kvantum-reziliencia:** 1/3 port", md)
         self.assertIn("- 993: klasszikus", md)
         self.assertIn("DNSSEC:** ✓ van — ECDSAP256SHA256", md)
         html = report.build_html(scan, _hosts(), lang="en")
-        self.assertIn("1/3 TLS ports offer post-quantum", html)
+        self.assertIn("1/3 ports (TLS/STARTTLS/SSH) offer post-quantum", html)
         self.assertTrue(report.build_pdf(scan, _hosts(), lang="en").startswith(b"%PDF"))
         js = report.build_json(scan, _hosts())
         q = next(h for h in js["hosts"] if h["host"] == "a.example.com")["quantum"]

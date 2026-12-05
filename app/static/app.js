@@ -708,17 +708,30 @@ function badges(h) {
 
 const PQ_VERDICT = {hybrid: {hu: "kvantum-biztos (hibrid)", en: "quantum-safe (hybrid)"},
                     classical: {hu: "klasszikus — HNDL-kockázat", en: "classical — HNDL risk"},
-                    unknown: {hu: "ismeretlen", en: "unknown"}};
+                    pq_supported: {hu: "támogatja, de nem ezt választja", en: "supported, but not selected"},
+                    classical_negotiated: {hu: "klasszikus egyeztetve (PQ-támogatás nem eldönthető)", en: "classical negotiated (PQ support undetermined)"},
+                    unknown: {hu: "nem eldönthető", en: "inconclusive"}};
+const PQ_ADVICE = {
+  no_pq: {hu: "Engedélyezd az X25519MLKEM768 csoportot (OpenSSL ≥ 3.5, friss nginx/Apache/Caddy/Go, vagy CDN/terheléselosztó beállítás).", en: "Enable the X25519MLKEM768 group (OpenSSL ≥ 3.5, current nginx/Apache/Caddy/Go, or a CDN/load-balancer setting)."},
+  not_selected: {hu: "A szerver tud PQ-t, de a böngészőnek klasszikust választ: tedd az X25519MLKEM768-at a csoport-preferencia elejére (pl. nginx: ssl_ecdh_curve X25519MLKEM768:X25519).", en: "The server supports PQ but picks a classical group for browsers: put X25519MLKEM768 first in the group preference (e.g. nginx: ssl_ecdh_curve X25519MLKEM768:X25519)."},
+  undecided: {hu: "A próba nem döntött el: WAF/IPS/terheléselosztó dobhatta a nagyobb (hibrid) ClientHello-t. Ellenőrizd a köztes eszközt, majd mérd újra.", en: "Inconclusive: a WAF/IPS/load balancer may drop the larger (hybrid) ClientHello. Check the middlebox and re-measure."},
+  weak_cert: {hu: "Cseréld a tanúsítványt (RSA ≥ 2048 bit vagy ECDSA, SHA-256+ aláírás).", en: "Replace the certificate (RSA ≥ 2048 bit or ECDSA, SHA-256+ signature)."},
+  ssh_no_pq: {hu: "Frissíts OpenSSH ≥ 9.0-ra (sntrup761x25519) vagy ≥ 9.9-re (mlkem768x25519-sha256), és tedd a KexAlgorithms elejére.", en: "Upgrade to OpenSSH ≥ 9.0 (sntrup761x25519) or ≥ 9.9 (mlkem768x25519-sha256) and put it first in KexAlgorithms."}};
 function pqBlock(pq) {
   // portonként egy sor: az első (443 előnyben) + pq.others
   const lang = L().startsWith("hu") ? "hu" : "en";
   const all = [pq, ...(pq.others || [])].filter(x => x && x.kex);
   const rows = all.map(x => {
     const k = x.kex || {}, c = x.cert || {};
-    const cls = x.verdict === "hybrid" ? "good" : x.verdict === "classical" ? "warn" : "";
+    const cls = x.verdict === "hybrid" ? "good" : (x.verdict === "classical" || x.verdict === "pq_supported" || x.verdict === "classical_negotiated") ? "warn" : "";
     const vtxt = (PQ_VERDICT[x.verdict] || PQ_VERDICT.unknown)[lang];
     const parts = [];
+    if (x.proto === "ssh") parts.push("SSH");
+    else if (x.starttls) parts.push(`STARTTLS ${esc(x.starttls.toUpperCase())}`);
     if (k.group) parts.push(`${lang === "hu" ? "kulcscsere" : "key exchange"}: ${esc(k.group)}`);
+    if (x.browser === "classical" && x.verdict !== "hybrid") parts.push(lang === "hu" ? "böngésző: klasszikus" : "browser: classical");
+    if (x.ssh && x.ssh.pq_kex && x.ssh.pq_kex.length) parts.push(`${lang === "hu" ? "PQ kex" : "PQ kex"}: ${esc(x.ssh.pq_kex.join(", "))}${x.ssh.pq_first ? "" : (lang === "hu" ? " (nem elsődleges)" : " (not preferred)")}`);
+    if (x.ssh && x.ssh.host_key_algorithms && x.ssh.host_key_algorithms.length) parts.push(`${lang === "hu" ? "host key" : "host key"}: ${esc(x.ssh.host_key_algorithms.slice(0, 4).join(", "))}`);
     if (k.tls) parts.push(`TLS ${esc(k.tls)}`);
     if (c.key_alg) parts.push(`cert: ${esc(c.key_alg)}${c.key_bits ? " " + c.key_bits : ""}`);
     if (c.sig_alg) parts.push(`${lang === "hu" ? "aláírás" : "signature"}: ${esc(c.sig_alg)}`);
@@ -727,7 +740,9 @@ function pqBlock(pq) {
     const port = all.length > 1 && x.port ? `<span class="tag">${esc(String(x.port))}</span> ` : "";
     return `${port}<span class="bdg ${cls}">${esc(vtxt)}</span>${weak} ${parts.map(p => `<span class="tag">${p}</span>`).join(" ")}`;
   });
-  return `<div class="kv" data-tip="${esc(explainRec("pq"))}"><b>${t("d_pq")}:</b> ${rows.join("<br>")}</div>`;
+  const adv = [...new Set(all.flatMap(x => x.advice || []))].filter(c => PQ_ADVICE[c]).map(c => esc(PQ_ADVICE[c][lang]));
+  const fix = adv.length ? `<br><b>${lang === "hu" ? "Javítás" : "Fix"}:</b> ${adv.join(" ")} <a href="https://github.com/Nextron-Labs/KEMtrail/blob/main/docs/FINDINGS.md" target="_blank" rel="noopener">KEMtrail</a>` : "";
+  return `<div class="kv" data-tip="${esc(explainRec("pq"))}"><b>${t("d_pq")}:</b> ${rows.join("<br>")}${fix}</div>`;
 }
 
 function portChip(p) {

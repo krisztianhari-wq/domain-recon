@@ -9,6 +9,13 @@
 > `tests/test_pqscan.py`. Közben kiderült egy régi hiba: az **RSA-kulcsméret sosem jelent meg** (a DER-ben a belső
 > SEQUENCE nem volt kibontva) – javítva. A P2/P3 pontok változatlanul nyitottak.
 
+> **Frissítés (2026-12-05, PQC II.):** elkészült: böngészőszerű próba (X25519MLKEM768 + x25519, valódi formátumú ML-KEM-768
+> kulccsal, a szerver kulcsrészének mérete ellenőrizve), új verdiktek (`pq_supported` = támogatja, de nem ezt választja;
+> `classical_negotiated`; `unknown` = nem eldönthető), „nincs PQ” csak kifejezett elutasítás + TLS 1.3 kontroll után,
+> kompozit ML-DSA / HashSLH-DSA / HashML-DSA OID-ok, SSH KEXINIT (`app/sshscan.py`), STARTTLS (SMTP 25/587, IMAP 143, POP3 110),
+> javítási útmutató leletenként (`pqscan.ADVICE`, KEMtrail FINDINGS-link). Tesztek: `tests/test_pqscan2.py`. Nyitott: PQ DNSSEC,
+> DKIM-kulcs (3. fázis), a hibrid-csoportok külön próbája (SecP256r1MLKEM768 stb.), IMAPS/SMTPS mellett a 465/993/995 már TLS-portként megy.
+
 ## 1. Mit vizsgál ma a domain-recon?
 
 Egyetlen ponton vizsgál: **a hostonként egy TLS-port kulcscseréjét és tanúsítványát** (`app/pqscan.py`).

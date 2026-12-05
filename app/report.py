@@ -226,7 +226,9 @@ def _host_clean(h: dict) -> dict:
     if h.get("pq") and h["pq"].get("kex"):
         pq = h["pq"]
         out["quantum"] = [{"port": x.get("port"), "verdict": x.get("verdict"), "auth": x.get("auth"),
-                           "key_exchange": x.get("kex"), "certificate": x.get("cert")} for x in _pq_ports(pq)]
+                           "key_exchange": x.get("kex"), "certificate": x.get("cert"),
+                           **{k: x[k] for k in ("proto", "starttls", "browser", "ssh", "note", "advice") if x.get(k)}}
+                          for x in _pq_ports(pq)]
     if h.get("tls_sans"):
         out["tls_sans"] = h["tls_sans"]
     return out
@@ -412,13 +414,20 @@ def _pq_ports(pq: dict | None) -> list[dict]:
 def _pq_lines(h: dict, t: dict) -> list[str]:
     """Portonként egy nyers (nem escape-elt) sor: verdikt · kulcscsere · TLS · cert · aláírás · gyenge cert."""
     xs = _pq_ports(h.get("pq"))
-    vmap = {"hybrid": t["pq_hybrid"], "classical": t["pq_classical"], "unknown": t["pq_unknown"]}
+    vmap = {"hybrid": t["pq_hybrid"], "classical": t["pq_classical"], "unknown": t["pq_unknown"],
+            "pq_supported": t["pq_supported"], "classical_negotiated": t["pq_classical_neg"]}
     out = []
     for x in xs:
         k, c = x.get("kex") or {}, x.get("cert") or {}
         det = []
+        if x.get("proto") == "ssh":
+            det.append("SSH")
+        elif x.get("starttls"):
+            det.append("STARTTLS " + x["starttls"].upper())
         if k.get("group"):
             det.append(f'{t["pq_kex"]} {k["group"]}')
+        if x.get("browser") in ("pq", "classical") and x.get("verdict") not in ("hybrid",):
+            det.append(t["pq_browser"] + " " + x["browser"])
         if k.get("tls"):
             det.append(f'TLS {k["tls"]}')
         if c.get("key_alg"):
@@ -432,13 +441,30 @@ def _pq_lines(h: dict, t: dict) -> list[str]:
     return out
 
 
+def _pq_advice(h: dict, lang: str) -> list[str]:
+    """Egyedi javítási útmutató-szövegek a host PQ-leleteihez (portonként nem ismétel)."""
+    try:
+        from .pqscan import ADVICE
+    except Exception:  # noqa: BLE001
+        return []
+    seen, out = set(), []
+    for x in _pq_ports(h.get("pq")):
+        for code in x.get("advice") or []:
+            if code in ADVICE and code not in seen:
+                seen.add(code)
+                out.append(ADVICE[code][0 if lang == "hu" else 1])
+    return out
+
+
 def _pq_summary(hosts: list[dict]) -> dict:
-    s = {"ports": 0, "hybrid": 0, "classical": 0, "weak_cert": 0}
+    s = {"ports": 0, "hybrid": 0, "classical": 0, "weak_cert": 0, "pq_supported": 0, "undecided": 0}
     for h in hosts:
         for x in _pq_ports(h.get("pq")):
             s["ports"] += 1
             s["hybrid"] += x.get("verdict") == "hybrid"
-            s["classical"] += x.get("verdict") == "classical"
+            s["classical"] += x.get("verdict") in ("classical", "classical_negotiated")
+            s["pq_supported"] += x.get("verdict") == "pq_supported"
+            s["undecided"] += x.get("verdict") == "unknown"
             s["weak_cert"] += x.get("auth") == "weak"
     return s
 
@@ -448,11 +474,19 @@ def _pq_summary_txt(hosts: list[dict], lang: str = "hu") -> str:
     if not s["ports"]:
         return ""
     if lang == "en":
-        txt = f'{s["hybrid"]}/{s["ports"]} TLS ports offer post-quantum (hybrid ML-KEM) key exchange'
+        txt = f'{s["hybrid"]}/{s["ports"]} ports (TLS/STARTTLS/SSH) offer post-quantum (hybrid) key exchange'
+        if s["pq_supported"]:
+            txt += f' · {s["pq_supported"]} support it but do not select it for browsers'
+        if s["undecided"]:
+            txt += f' · {s["undecided"]} inconclusive'
         if s["weak_cert"]:
             txt += f' · {s["weak_cert"]} weak certificate(s) (RSA <2048 bit / SHA-1)'
     else:
-        txt = f'{s["hybrid"]}/{s["ports"]} TLS-port kínál poszt-kvantum (hibrid ML-KEM) kulcscserét'
+        txt = f'{s["hybrid"]}/{s["ports"]} port (TLS/STARTTLS/SSH) kínál poszt-kvantum (hibrid) kulcscserét'
+        if s["pq_supported"]:
+            txt += f' · {s["pq_supported"]} támogatja, de böngészőnek nem ezt választja'
+        if s["undecided"]:
+            txt += f' · {s["undecided"]} nem eldönthető'
         if s["weak_cert"]:
             txt += f' · {s["weak_cert"]} gyenge tanúsítvány (RSA <2048 bit / SHA-1)'
     return txt
@@ -506,6 +540,9 @@ def _host_md(h: dict) -> str:
         else:
             lines.append("**Kvantum-reziliencia (TLS):**")
             lines += [f"- {x}" for x in pql]
+        _adv = _pq_advice(h, "hu")
+        if _adv:
+            lines.append("**Javítás:** " + " ".join(_adv) + " (KEMtrail FINDINGS: https://github.com/Nextron-Labs/KEMtrail/blob/main/docs/FINDINGS.md)")
     # takeover
     if h.get("takeover") and h["takeover"].get("service"):
         t = h["takeover"]
@@ -816,7 +853,8 @@ _RT = {
    "takeover":"Lehetséges takeover","confirmed":"megerősítve","suspected":"gyanús",
    "cve_ver":"Ismert CVE — verzió alapján","cve_fp":"Ismert CVE — ujjlenyomat alapján","vuln":"Kitettség / sebezhetőség",
    "exposed_svc":"Kitett szolgáltatás","svc_tools":"Kitett eszközök (AI / low-code / monitoring)","disco_sec":"Content discovery (útfelderítés)","pq":"Kvantum-reziliencia (TLS)",
-   "pq_hybrid":"kvantum-biztos (hibrid ML-KEM)","pq_classical":"klasszikus — HNDL-kockázat","pq_unknown":"ismeretlen",
+   "pq_hybrid":"kvantum-biztos (hibrid ML-KEM)","pq_classical":"klasszikus — HNDL-kockázat","pq_unknown":"nem eldönthető",
+   "pq_supported":"támogatja, de nem ezt választja","pq_classical_neg":"klasszikus egyeztetve (PQ-támogatás nem eldönthető)","pq_browser":"böngésző kapja:","pq_fix":"Javítás",
    "pq_kex":"kulcscsere","pq_cert":"cert","pq_sig":"aláírás","pq_weak":"⚠ gyenge tanúsítvány (RSA <2048 / SHA-1)","pq_sum":"Kvantum-reziliencia",
    "th_port":"Port","th_svc":"Szolgáltatás","th_detail":"Részlet","th_rtt":"RTT","tls_san":"TLS SAN",
    "p_silent":"nem válaszol – nem megerősített",
@@ -833,7 +871,8 @@ _RT = {
    "takeover":"Possible takeover","confirmed":"confirmed","suspected":"suspected",
    "cve_ver":"Known CVE — by version","cve_fp":"Known CVE — by fingerprint","vuln":"Exposure / vulnerability",
    "exposed_svc":"Exposed service","svc_tools":"Exposed tools (AI / low-code / monitoring)","disco_sec":"Content discovery (paths)","pq":"Quantum resilience (TLS)",
-   "pq_hybrid":"quantum-safe (hybrid ML-KEM)","pq_classical":"classical — HNDL risk","pq_unknown":"unknown",
+   "pq_hybrid":"quantum-safe (hybrid ML-KEM)","pq_classical":"classical — HNDL risk","pq_unknown":"inconclusive",
+   "pq_supported":"supported but not selected","pq_classical_neg":"classical negotiated (PQ support undetermined)","pq_browser":"browser gets:","pq_fix":"Fix",
    "pq_kex":"key exchange","pq_cert":"cert","pq_sig":"signature","pq_weak":"⚠ weak certificate (RSA <2048 / SHA-1)","pq_sum":"Quantum resilience",
    "th_port":"Port","th_svc":"Service","th_detail":"Detail","th_rtt":"RTT","tls_san":"TLS SAN",
    "p_silent":"no response – unconfirmed",
@@ -959,6 +998,10 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
     pql = _pq_lines(h, t)
     if pql:
         out.append(f'<p><b>{t["pq"]}:</b> ' + "<br>".join(E(x) for x in pql) + "</p>")
+        _adv = _pq_advice(h, "en" if t is _RT["en"] else "hu")
+        if _adv:
+            out.append(f'<p><b>{t["pq_fix"]}:</b> ' + "<br>".join(E(x) for x in _adv)
+                       + ' <a href="https://github.com/Nextron-Labs/KEMtrail/blob/main/docs/FINDINGS.md">KEMtrail FINDINGS</a></p>')
     if h.get("ports"):
         rows = ""
         for pp in h["ports"]:
@@ -1269,6 +1312,9 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
             pql = _pq_lines(h, t)
             if pql:
                 fl.append(Paragraph(f'<b>{t["pq"]}:</b> ' + "<br/>".join(E(x) for x in pql), S["n"]))
+                _adv = _pq_advice(h, "en" if t is _RT["en"] else "hu")
+                if _adv:
+                    fl.append(Paragraph(f'<b>{t["pq_fix"]}:</b> ' + "<br/>".join(E(x) for x in _adv), S["n"]))
             if h.get("ports"):
                 rows = [[P(t["th_port"], "sm"), P(t["th_svc"], "sm"), P(t["th_detail"], "sm"), P(t["th_rtt"], "sm")]]
                 for pp in h["ports"]:
