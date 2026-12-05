@@ -936,16 +936,18 @@ class Engine:
                     break
             except Exception:  # noqa: BLE001
                 continue
-        findings = cvescan.version_cves(server, powered)        # A) verzió-alapú
+        prods: list = []                                         # felismert (vendor, product, version) a vulndb-hez
+        findings = cvescan.version_cves(server, powered, prods)        # A) verzió-alapú
         try:
-            findings += await cvescan.fingerprint_cves(client, host)   # B) ujjlenyomat-alapú
+            findings += await cvescan.fingerprint_cves(client, host, prods=prods)   # B) ujjlenyomat-alapú
         except Exception:  # noqa: BLE001
             pass
         try:
-            findings += cvescan.banner_cves((d or {}).get("ports") or [])   # C) nem-webes banner-alapú
+            findings += cvescan.banner_cves((d or {}).get("ports") or [], prods)   # C) nem-webes banner-alapú
         except Exception:  # noqa: BLE001
             pass
-        return findings
+        # helyi vulndb-illesztés (hálózat nélkül); vulndb nélkül a kézi leletek maradnak
+        return await asyncio.to_thread(cvescan.combine, findings, prods)
 
     async def run_svc(self, hosts: list[str] | None = None):
         """Önálló fázis: az élő hostokon kitett AI / low-code és monitoring eszközök felismerése

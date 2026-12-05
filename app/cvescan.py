@@ -14,6 +14,25 @@ nyelv szerinti mezőt mutatja. Minden ellenőrzés hibatűrő.
 from __future__ import annotations
 
 import re
+from typing import NamedTuple
+
+from . import cvedb
+
+
+class Product(NamedTuple):
+    """Felismert termék + verzió a vulndb-illesztéshez. `(vendor, product, version)` a vulndb-név;
+    `banner` a nyers fejléc/banner (disztró-felismeréshez), `method` a lelet csoportja, `source` a bizonyítékhoz."""
+    vendor: str
+    product: str
+    version: str
+    banner: str = ""
+    method: str = "version"
+    source: str = ""
+
+
+def _prod(prods, vendor, product, version, banner="", method="version", source=""):
+    if prods is not None and version:
+        prods.append(Product(vendor, product, str(version), banner or "", method, source))
 
 
 def _ver_tuple(s: str):
@@ -86,8 +105,24 @@ def _apache_findings(server: str) -> list[dict]:
     return out
 
 
-def version_cves(server: str = "", powered_by: str = "") -> list[dict]:
-    """A) Fejléc/verzió-alapú ismert CVE-k (method=version)."""
+_HDR_PRODUCTS = (   # (regex a Server/X-Powered-By fejlécre, vendor, product) – a vulndb-illesztéshez
+    (re.compile(r"\bPHP/(\d+\.\d+\.\d+)"), "php", "php"),
+    (re.compile(r"\bApache/(\d+\.\d+\.\d+)"), "apache", "http server"),
+    (re.compile(r"\bnginx/(\d+\.\d+\.\d+)"), "nginx", "nginx"),
+    (re.compile(r"\bOpenSSL/(\d+\.\d+\.\d+[a-z]?)"), "openssl", "openssl"),
+)
+
+
+def version_cves(server: str = "", powered_by: str = "", prods: list | None = None) -> list[dict]:
+    """A) Fejléc/verzió-alapú ismert CVE-k (method=version). `prods`-ba a felismert (vendor, product, version) kerül."""
+    for rx, vendor, product in _HDR_PRODUCTS:
+        for hdr, name in ((server, "Server"), (powered_by, "X-Powered-By")):
+            m = rx.search(hdr or "")
+            if m:
+                # disztró-kontextus mindkét fejlécből (pl. `PHP/7.4.3` egy `Apache/2.4.41 (Ubuntu)` mögött)
+                _prod(prods, vendor, product, m.group(1), f"{server or ''} {powered_by or ''}", "version",
+                      f"{name}: {hdr.strip()[:80]}")
+                break
     out = []
     pv = _php_version(server, powered_by)
     if pv:
@@ -110,7 +145,7 @@ _CONF_22515_FIXED = {(8, 0): (8, 5, 2), (8, 1): (8, 5, 2), (8, 2): (8, 5, 2),
                      (8, 3): (8, 3, 3), (8, 4): (8, 4, 3), (8, 5): (8, 5, 2)}
 
 
-def _confluence(body: str, out: list):
+def _confluence(body: str, out: list, prods: list | None = None):
     """Atlassian Confluence a root HTML-ből (ajs-version-number). Verzió-alapú ujjlenyomat, GET-only."""
     if "ajs-version-number" not in body and "Confluence" not in body:
         return
@@ -121,6 +156,7 @@ def _confluence(body: str, out: list):
                       "version not readable – check against CVE-2022-26134 / CVE-2023-22515 / CVE-2026-90436 / CVE-2026-21589", "fingerprint"))
         return
     ver = tuple(int(x) for x in m.groups()); vs = ".".join(map(str, ver)); branch = ver[:2]
+    _prod(prods, "atlassian", "confluence", vs, method="fingerprint", source="HTML ajs-version-number")
     f1 = _CONF_26134_FIXED.get(branch)
     if f1 and ver < f1:
         fx = ".".join(map(str, f1))
@@ -167,7 +203,7 @@ _WP_119977_FIXED = {(7, 1): (7, 1, 4), (7, 0): (7, 0, 8), (6, 9): (6, 9, 11), (6
                     (6, 3): (6, 3, 14)}
 
 
-def _wordpress(body: str, out: list):
+def _wordpress(body: str, out: list, prods: list | None = None):
     """WordPress core wp2shell (CVE-2026-63030 + CVE-2026-60137). Verzió a root HTML-ből, GET-only."""
     if "wp-content" not in body and "wp-includes" not in body and "WordPress" not in body:
         return
@@ -182,6 +218,7 @@ def _wordpress(body: str, out: list):
                       "version not readable – check against CVE-2026-63030 / CVE-2026-60137 (wp2shell)", "fingerprint"))
         return
     vs = ".".join(map(str, ver))
+    _prod(prods, "wordpress", "wordpress", vs, method="fingerprint", source="HTML generator / ?ver=")
     # Teljes, hitelesítés nélküli RCE-lánc (wp2shell): 6.9.0–6.9.4 → 6.9.5, 7.0.0–7.0.1 → 7.0.2. KEV, aktívan kihasználva.
     if (6, 9, 0) <= ver <= (6, 9, 4) or (7, 0, 0) <= ver <= (7, 0, 1):
         fx = "6.9.5" if ver[:2] == (6, 9) else "7.0.2"
@@ -231,7 +268,7 @@ _GL_110264 = {(18, 11): (18, 11, 13), (19, 0): (19, 0, 10), (19, 1): (19, 1, 9),
 _GL_97229 = {(19, 2): (19, 2, 8), (19, 3): (19, 3, 5), (19, 4): (19, 4, 2)}
 
 
-def _gitlab(body: str, out: list):
+def _gitlab(body: str, out: list, prods: list | None = None):
     """GitLab self-managed ujjlenyomat a root/bejelentkező HTML-ből. GET-only; verzió-alapú, ha kiolvasható."""
     b = body or ""
     if ("GitLab" not in b and "gitlab" not in b) or not _GL_MARK.search(b):
@@ -245,6 +282,7 @@ def _gitlab(body: str, out: list):
                       "CVE-2026-85706 / CVE-2026-97229 / CVE-2026-110264", "fingerprint"))
         return
     ver = (int(m.group(1)), int(m.group(2)), int(m.group(3))); vs = ".".join(map(str, ver)); branch = ver[:2]
+    _prod(prods, "gitlab", "gitlab", vs, method="fingerprint", source="HTML")
     # CVE-2026-110264 – hitelesítés nélküli RCE (CVSS 10). Ágankénti javítás; a 18.10 és régebbi ágakra nincs javítás.
     f1 = _GL_110264.get(branch)
     if f1 and ver < f1:
@@ -379,7 +417,7 @@ def _appliances(body: str, headers, out: list, location: str = ""):
                       "workaround: disable IBE or restrict the interface (actively exploited, CISA KEV)", "fingerprint"))
 
 
-async def _owncloud(client, base: str, out: list):
+async def _owncloud(client, base: str, out: list, prods: list | None = None):
     """ownCloud core CVE-2023-49105 (WebDAV auth-bypass). Verzió a /status.php unauth JSON-ból.
     A Nextcloud külön termék (azonos /status.php szerkezet), ezért kizárjuk."""
     try:
@@ -398,6 +436,7 @@ async def _owncloud(client, base: str, out: list):
                       "version unreadable – check against CVE-2023-49105", "fingerprint"))
         return
     vs = ".".join(map(str, ver))
+    _prod(prods, "owncloud", "owncloud", vs, method="fingerprint", source="/status.php")
     if (10, 6, 0) <= ver <= (10, 13, 0):
         out.append(_f("owncloud-webdav-bypass", "CVE-2023-49105", "high",
                       "ownCloud WebDAV hitelesítés-megkerülés", "ownCloud WebDAV auth bypass",
@@ -405,7 +444,7 @@ async def _owncloud(client, base: str, out: list):
                       f"ownCloud {vs} — fixed: 10.13.1 (exploitability config-dependent: unset signing key)", "fingerprint"))
 
 
-async def _jira(client, base: str, out: list):
+async def _jira(client, base: str, out: list, prods: list | None = None):
     """Atlassian Jira (Software / Service Management) CVE-2026-21589. Verzió a /rest/api/2/serverInfo unauth JSON-ból.
     Javított DC: 9.12.40, 10.3.26, 11.3.12; minden korábbi érintett (Atlassian advisory 2026-10-05, CISA KEV)."""
     try:
@@ -421,6 +460,7 @@ async def _jira(client, base: str, out: list):
     if not ver:
         return
     vs = ".".join(map(str, ver)); dt = str(j.get("deploymentType") or "")
+    _prod(prods, "atlassian", "jira", vs, method="fingerprint", source="/rest/api/2/serverInfo")
     fix = "9.12.40" if ver < (9, 12, 40) else (
           "10.3.26" if (10, 0, 0) <= ver < (10, 3, 26) else (
           "11.3.12" if (11, 0, 0) <= ver < (11, 3, 12) else None))
@@ -433,7 +473,8 @@ async def _jira(client, base: str, out: list):
                       f"Jira {vs}{suf} — fixed: {fix} (actively exploited, CISA KEV)", "fingerprint"))
 
 
-async def fingerprint_cves(client, host: str, ports: list[int] | None = None) -> list[dict]:
+async def fingerprint_cves(client, host: str, ports: list[int] | None = None,
+                           prods: list | None = None) -> list[dict]:
     """B) Ujjlenyomat-alapú ismert CVE-k (method=fingerprint). Kíméletes, GET-only.
     A root oldalt egyszer kérjük le (Confluence/WordPress onnan a HTML-ből, SharePoint a fejlécből),
     majd két célzott, hitelesítés nélküli verzió-végpontot próbálunk (ownCloud /status.php, Jira serverInfo)."""
@@ -455,7 +496,7 @@ async def fingerprint_cves(client, host: str, ports: list[int] | None = None) ->
         return out
     for fn in (_confluence, _wordpress, _gitlab):     # root HTML-alapú
         try:
-            fn(body, out)
+            fn(body, out, prods)
         except Exception:  # noqa: BLE001
             pass
     try:
@@ -468,7 +509,7 @@ async def fingerprint_cves(client, host: str, ports: list[int] | None = None) ->
         pass
     for probe in (_owncloud, _jira):         # célzott, kíméletes verzió-végpontok
         try:
-            await probe(client, root_base, out)
+            await probe(client, root_base, out, prods)
         except Exception:  # noqa: BLE001
             pass
     return out
@@ -540,7 +581,13 @@ def _banner_findings_one(banner: str, port, out: list) -> None:
                           "authenticator is enabled; distro backports may fix without a version bump (verify)", "version"))
 
 
-def banner_cves(ports: list) -> list:
+_BANNER_PRODUCTS = (   # (regex a szolgáltatás-bannerre, vendor, product) – a vulndb-illesztéshez
+    (re.compile(r"OpenSSH[_/](\d+\.\d+(?:p\d+)?)", re.I), "openbsd", "openssh"),
+    (re.compile(r"\bExim\s+(\d+\.\d+(?:\.\d+)?)", re.I), "exim", "exim"),
+)
+
+
+def banner_cves(ports: list, prods: list | None = None) -> list:
     """C) Nem-webes, banner-alapú ismert CVE-k (method=version). Az aktív fázis szolgáltatás-bannereiből
     (SSH/SMTP) olvassa a verziót → ismert, internetről vizsgálható CVE. Banner-grab only, NEM kihasználás."""
     out: list = []
@@ -550,6 +597,84 @@ def banner_cves(ports: list) -> list:
             continue
         try:
             _banner_findings_one(b, p.get("port") or 0, out)
+            for rx, vendor, product in _BANNER_PRODUCTS:
+                m = rx.search(b)
+                if m:
+                    _prod(prods, vendor, product, m.group(1), b, "version",
+                          f"banner :{p.get('port') or 0}")
         except Exception:  # noqa: BLE001
             pass
     return out
+
+
+# ---------------- Hibrid: vulndb-illesztés + kézi szabályok tartaléknak ----------------
+# A felismerők (fent) a kézi leleteken túl (vendor, product, version)-t is adnak (`Product`); ezeket a letöltött
+# vulndb ellen illesztjük (`cvedb.match`). A kézi szabályok tartalékok: (1) ha nincs letöltött vulndb, mind marad;
+# (2) a jelenlét-alapú, verzió nélküli leletek (`PRESENCE_IDS`, illetve CVE nélküli „észlelve” jelzések) maradnak;
+# (3) a verzió-alapú kézi lelet akkor esik ki, ha a vulndb-ben van CPE-sor a CVE-jére a ténylegesen illesztett
+# termék(ek)re (akkor a vulndb dönt); NVD-résnél (friss, még CPE nélküli CVE) vagy nem illesztett terméknél (pl.
+# SharePoint-build) marad. Ugyanaz a CVE egyszer szerepel, a vulndb-találat az elsődleges.
+PRESENCE_IDS = {"erlang-ssh-rce", "ivanti-ics-104935", "netscaler-88771", "fortimail-104286", "java4shell-hint"}
+
+# Kívülről nem látható feltételhez kötött CVE-k (a kézi szabályok tudása): a vulndb-találat súlyossága legfeljebb
+# ennyi, és a bizonyíték kimondja a feltételt. (max_severity vagy None, HU, EN)
+CAVEATS = {
+    "CVE-2024-4577": ("high", "csak Windows + PHP-CGI esetén kihasználható", "exploitable only on Windows + PHP-CGI"),
+    "CVE-2021-40438": (None, "csak mod_proxy esetén", "only if mod_proxy is used"),
+    "CVE-2026-119618": ("high", "csak ha mod_http2 + h2/h2c engedélyezett", "only if mod_http2 + h2/h2c is enabled"),
+    "CVE-2026-90436": ("high", "csak ha a Remote API (XML-RPC/SOAP) be van kapcsolva",
+                       "only if the Remote API (XML-RPC/SOAP) is enabled"),
+    "CVE-2024-6387": ("medium", "glibc-Linux; a disztró-backport verzióemelés nélkül is javíthatta",
+                      "glibc Linux; distro backports may fix it without a version bump"),
+    "CVE-2023-42115": ("medium", "csak ha az EXTERNAL authenticator aktív", "only if the EXTERNAL authenticator is enabled"),
+    "CVE-2026-123158": ("low", "CSAK Linux + musl libc + PAM nélkül érintett (jellemzően Alpine)",
+                        "affected ONLY on Linux + musl libc without PAM (typically Alpine)"),
+    "CVE-2023-49105": ("high", "kihasználhatóság konfigfüggő (nincs beállított signing key)",
+                       "exploitability config-dependent (unset signing key)"),
+}
+_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+_CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}", re.I)
+
+
+def _ids(f: dict) -> set[str]:
+    return {m.upper() for m in _CVE_RE.findall(str(f.get("cve") or ""))}
+
+
+def _caveat(f: dict) -> None:
+    c = CAVEATS.get(f["cve"])
+    if not c:
+        return
+    cap, hu, en = c
+    if cap and _RANK.get(f["severity"], 0) > _RANK[cap]:
+        f["severity"] = cap
+    f["evidence"] += f" – {hu}"
+    f["evidence_en"] += f" – {en}"
+
+
+def combine(manual: list[dict], prods: list) -> list[dict]:
+    """A kézi leletek és a felismert termékek vulndb-illesztésének összefésülése (lásd fent). Hálózatot nem használ."""
+    if not cvedb.available():
+        return manual
+    hits, seen = [], set()
+    for p in dict.fromkeys(prods or []):
+        try:
+            found = cvedb.match(p.vendor, p.product, p.version, p.banner, p.method, p.source)
+        except Exception:  # noqa: BLE001 – sérült/zárolt vulndb: a kézi leletek maradnak
+            return manual
+        for f in found:
+            if f["cve"] in seen:
+                continue
+            seen.add(f["cve"])
+            _caveat(f)
+            hits.append(f)
+    try:
+        known = cvedb.known({c for f in manual for c in _ids(f)}, {(p.vendor, p.product) for p in prods or []}) | seen
+    except Exception:  # noqa: BLE001
+        known = seen
+    keep = []
+    for f in manual:
+        ids = _ids(f)
+        if ids and ids <= (seen if f.get("id") in PRESENCE_IDS else known):
+            continue
+        keep.append(f)
+    return hits + keep

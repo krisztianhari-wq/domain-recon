@@ -21,7 +21,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, brandefense, engine, orgip, report, seocheck
+from . import __version__, brandefense, cvedb, engine, orgip, report, seocheck
 from .db import DB
 from .ports import resolve_profile
 
@@ -244,6 +244,24 @@ async def healthz():
 @app.get("/api/version")
 async def api_version():
     return {"version": __version__, "build": BUILD, "brandefense": brandefense.enabled()}
+
+
+@app.get("/api/vulndb-status")
+async def vulndb_status():
+    return await asyncio.to_thread(cvedb.status)
+
+
+@app.post("/api/vulndb-update")
+async def vulndb_update():
+    """A CVE-illesztés helyi adatbázisának frissítése (csak a sadrobot vuln-feed exportja töltődik le)."""
+    try:
+        return await asyncio.to_thread(cvedb.update)
+    except OSError as e:
+        raise HTTPException(409 if "már fut" in str(e) else 502, str(e)[:200]) from e
+
+
+# induláskor: ha a vulndb hiányzik vagy 7 napnál régebbi, háttérszálon frissít (RECON_VULNDB_AUTO=0 kikapcsolja)
+app.router.add_event_handler("startup", cvedb.auto_update_in_background)
 
 
 @app.get("/robots.txt")

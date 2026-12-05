@@ -234,7 +234,7 @@ def _host_clean(h: dict) -> dict:
     if h.get("cve"):
         cves = h["cve"]
         out["known_cves"] = {
-            "by_version": [v for v in cves if (v.get("method") or "version") == "version"],
+            "by_version": [v for v in cves if (v.get("method") or "version") in ("version", "version-distro")],
             "by_fingerprint": [v for v in cves if v.get("method") == "fingerprint"],
         }
     if h.get("svc"):
@@ -636,7 +636,7 @@ def _host_md(h: dict) -> str:
             ev = f" — {v['evidence']}" if v.get("evidence") else ""
             lines.append(f"- [{v.get('severity','?')}] {v.get('title','')}{cve}{ev}")
     cves = h.get("cve") or []
-    _md_cve([v for v in cves if (v.get("method") or "version") == "version"], "Ismert CVE — verzió alapján")
+    _md_cve([v for v in cves if (v.get("method") or "version") in ("version", "version-distro")], "Ismert CVE — verzió alapján")
     _md_cve([v for v in cves if v.get("method") == "fingerprint"], "Ismert CVE — ujjlenyomat alapján")
     # kitett AI / low-code / monitoring eszközök
     if h.get("svc"):
@@ -1024,7 +1024,7 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
     out.append('<p class="meta">' + " · ".join(meta) + "</p>")
 
     cves = h.get("cve") or []
-    ver_cves = [v for v in cves if (v.get("method") or "version") == "version" and _cve_match(v, cvefilter)]
+    ver_cves = [v for v in cves if (v.get("method") or "version") in ("version", "version-distro") and _cve_match(v, cvefilter)]
     fp_cves = [v for v in cves if v.get("method") == "fingerprint" and _cve_match(v, cvefilter)]
 
     def _find_list(items, title):
@@ -1361,7 +1361,7 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
             m.append(f'{t["cname"]}: {E(h["cname"])}')
         fl.append(Paragraph(" &middot; ".join(m) or "&nbsp;", S["sm"]))
         cves = h.get("cve") or []
-        verc = [v for v in cves if (v.get("method") or "version") == "version" and _cve_match(v, cvefilter)]
+        verc = [v for v in cves if (v.get("method") or "version") in ("version", "version-distro") and _cve_match(v, cvefilter)]
         fpc = [v for v in cves if v.get("method") == "fingerprint" and _cve_match(v, cvefilter)]
 
         def finds(items, label):

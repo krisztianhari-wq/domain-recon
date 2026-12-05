@@ -848,7 +848,7 @@ function renderHostRow(h) {
 function cveBlock(h) {
   if (!(h.cve && h.cve.length)) return "";
   const grp = (m, label) => {
-    const items = h.cve.filter(v => (v.method || "version") === m);
+    const items = h.cve.filter(v => (v.method || "version").replace("-distro", "") === m);
     if (!items.length) return "";
     return `<div class="kv"><b>${label}:</b> ` + items.map(v => {
       const c = cvex(v);

@@ -69,9 +69,11 @@ async def enrich(findings: list[dict]) -> int:
         if not cs:
             continue
         hits = [c for c in cs if c in kev]
-        f["kev"] = bool(hits)
+        # a vulndb-ből jövő KEV-jelzést az élő katalógus nem veszi el (pl. ha a CISA-letöltés nem sikerült)
+        f["kev"] = bool(hits) or bool(f.get("kev"))
         if hits:
             f["kev_added"] = min(kev[c] or "" for c in hits) or None
+        if f["kev"]:
             n += 1
         scores = [_epss[c][1] for c in cs if c in _epss and _epss[c][1]]
         if scores:

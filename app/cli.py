@@ -3,6 +3,7 @@
   python -m app.cli scan example.com                      # csak passzív (alap)
   python -m app.cli scan example.com --active             # passzív + aktív (portscan, ujjlenyomat)
   python -m app.cli scan example.com --active --ports full --intensity normal --brute --json
+  python -m app.cli vulndb update                         # a CVE-illesztés helyi adatbázisa (sadrobot vuln-feed)
   python -m app.cli airecon example.com --authorized --budget 10 --minutes 120   # AI Recon (ANTHROPIC_API_KEY kell)
 """
 from __future__ import annotations
@@ -112,6 +113,15 @@ def _airecon_show(args):
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
 
 
+def _vulndb(args):
+    from . import cvedb
+    try:
+        st = cvedb.update() if args.action == "update" else cvedb.status()
+    except OSError as e:
+        sys.exit(f"vulndb: {e}")
+    print(json.dumps(st, ensure_ascii=False, indent=2))
+
+
 def main():
     ap = argparse.ArgumentParser(prog="domain-recon")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -144,7 +154,12 @@ def main():
     g = sh.add_mutually_exclusive_group()
     g.add_argument("--graph", action="store_true")
     g.add_argument("--events", action="store_true")
+    v = sub.add_parser("vulndb", help="CVE-illesztés helyi adatbázisa: letöltés (update) vagy állapot (status)")
+    v.add_argument("action", choices=["update", "status"])
     args = ap.parse_args()
+    if args.cmd == "vulndb":
+        _vulndb(args)
+        return
     if args.cmd == "airecon-show":
         _airecon_show(args)
         return
