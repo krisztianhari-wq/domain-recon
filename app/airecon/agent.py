@@ -152,6 +152,8 @@ How you work
 - waf_cdn_origin names the CDN/WAF in front of hosts and lists possible origin servers (shared certificate name,
   favicon, origin-like name). Origin candidates are leads for review, not proof, and the tool adds nothing to the scope;
   only call add_targets for one if its ownership is plausible.
+- api_inventory merges what is known about public APIs per host (OpenAPI/GraphQL/OIDC/source map): endpoints, declared
+  authentication, write operations without auth. The declaration is what the owner published; treat it as a lead.
 - Good leads: subdomains, other servers in OpenAPI specs, hosts in source maps, TLS SANs, admin / dev / staging names,
   exposed tools, outdated versions, the organization's IP ranges (org_ip_lookup, then add_targets).
 - After port_scan, a host record's `pq` field holds the measured TLS quantum resilience per port (`pq` plus

@@ -40,6 +40,7 @@ from . import pqscan
 from . import seocheck
 from . import takeover
 from . import edge
+from . import apiinv
 from . import sources
 from . import oidccheck, pin, vulncheck
 from .ports import EXPECTED_WEB, TLS_PORTS, resolve_profile, svc
@@ -751,6 +752,14 @@ class Engine:
         status, ev = takeover.classify(rule, nx, http)
         d["takeover"] = takeover.verdict_dict(rule, t["cname"], status, ev, dangling=bool(t.get("dangling")) or bool(nx))
 
+    async def api_inventory(self, hosts: list[str] | None = None) -> dict:
+        """API-leltár (`app/apiinv.py`): az élő hostok nyilvános API-felülete, csak GET (SSRF-védett kliens)."""
+        only = set(hosts) if hosts is not None else None
+        inv = [h for h in self.db.hosts(self.id) if only is None or h["host"] in only]
+        async with pin.pinned_client(lambda ip: scannable(ip, self.allow_private), headers={"User-Agent": UA},
+                                     follow_redirects=False, verify=False) as client:
+            return await apiinv.collect(client, inv, timeout=self.ftimeout, sem=asyncio.Semaphore(max(self.hc, LIGHT_HOSTS)))
+
     async def verify_takeover(self, hosts: list[str]) -> list[dict]:
         """Önálló takeover-ellenőrzés a megadott hostokra (AI Recon `takeover_verify`): DNS + egy GET a hosztra.
         Csak a CNAME-ja alapján ismert szolgáltatójú hostot értékel; az eredmény a host `takeover` mezőjébe is megy."""
@@ -853,7 +862,7 @@ class Engine:
             if fs:
                 self.db.update_host_fields(self.id, host, {field: fs})
 
-    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge")
+    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge", "api")
 
     async def run_ext(self, kind: str, keywords: list[str] | None = None, domain: str | None = None) -> dict | None:
         """Bővített felderítés: cloud (felhő-tárhelyek) / code (GitHub-kódkeresés) / related (kapcsolódó domainek).
@@ -872,6 +881,8 @@ class Engine:
             elif kind == "edge":
                 # nincs új kérés: a leltár adataiból (CNAME, ASN, fejléc) – a jelöltek csak review-jelzések
                 res = edge.analyze(self.db.hosts(self.id), base)
+            elif kind == "api":
+                res = await self.api_inventory()
             elif kind == "brandefense":
                 # csak az eszközlista hostjai kerülnek a leltárba; az incidensekből csak darabszám marad
                 res = await brandefense.collect(base)

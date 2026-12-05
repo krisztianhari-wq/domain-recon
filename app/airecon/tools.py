@@ -136,6 +136,13 @@ TOOLS = [
                     "review leads (scope as already decided by the scope gate): they are never added to the inventory "
                     "or scanned by this tool. No new requests.",
      "input_schema": _schema({"domain": {"type": "string"}})},
+    {"name": "api_inventory",
+     "description": "One-place API inventory for the given hosts: public OpenAPI/Swagger specs (endpoint, write-operation and "
+                    "unauthenticated-write counts, declared auth schemes), GraphQL endpoint presence (read-only {__typename} "
+                    "GET, introspection on/off), OIDC/OAuth metadata (flows, PKCE), JWKS, and what earlier phases found "
+                    "(source maps, spec findings). GET only; no endpoint is called. Run it on hosts that look like APIs or "
+                    "gateways, or after content_discovery.",
+     "input_schema": _schema({"hosts": _HOSTS})},
     {"name": "content_discovery",
      "description": "Service-aware path/content discovery on the given hosts (GET only, baseline-404 aware): probes a "
                     "targeted set of high-signal paths (health, API docs, OIDC/OAuth metadata, common admin/consoles) "
@@ -490,11 +497,18 @@ async def _edge(ctx, a):
     return {**res, "hosts": res["hosts"][:60], "origin_candidates": res["origin_candidates"][:30]}
 
 
+async def _api(ctx, a):
+    hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    hosts, gated = await _gate(ctx, hosts)
+    res = await ctx.engine().api_inventory(hosts)
+    return {**res, "hosts": res["hosts"][:40], "skipped": skipped + gated}
+
+
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
              "dns_probe": _dns_probe, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
              "cloud_buckets": lambda c, a: _ext(c, "cloud", a), "code_search": lambda c, a: _ext(c, "code", a),
              "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
-             "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco, "takeover_verify": _takeover, "waf_cdn_origin": _edge}
+             "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco, "takeover_verify": _takeover, "waf_cdn_origin": _edge, "api_inventory": _api}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:

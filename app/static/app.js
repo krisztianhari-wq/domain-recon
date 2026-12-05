@@ -339,7 +339,7 @@ function renderExt(s) {
   $("#extcard").classList.toggle("hide", !passiveDone || s.status === "error" || (s.opts || {}).target_kind === "ip");
   const ext = s.ext || {};
   $("#ext-brandefense").classList.toggle("hide", !BD_ON);
-  ["related", "code", "cloud", "edge", "brandefense"].forEach(k => {
+  ["related", "code", "cloud", "edge", "api", "brandefense"].forEach(k => {
     const run = (ext[k] || {}).status === "running";
     const b = $("#ext-" + k);
     b.disabled = run;
@@ -371,6 +371,17 @@ function renderExt(s) {
           ? `<span class="bdg bad">${esc(t("ext_listable"))}${f.objects_listed != null ? " · " + f.objects_listed : ""}</span>` : esc(f.state)}</td></tr>`).join("") + "</table></div>" : "")
       + `<p class="sub">${esc(cl.note)}</p>`;
   }
+  const ap = (ext.api || {}).result;
+  if (ap) {
+    html += `<h3 class="exth">${esc(t("ext_api"))} · ${ap.hosts_with_api} / ${ap.checked}</h3>`
+      + `<p class="sub">${esc(t("ext_api_sum", ap.endpoints_total, ap.write_ops_total, ap.unauth_write_ops_total))}</p>`
+      + (ap.hosts.length ? `<div class="tablewrap"><table><tr><th>Host</th><th>${esc(t("ext_api_surface"))}</th><th>${esc(t("ext_api_auth"))}</th></tr>`
+        + ap.hosts.map(r => `<tr><td class="m">${esc(r.host)}</td><td class="m">${[
+            r.openapi ? `OpenAPI ${esc(r.openapi.path)} · ${r.openapi.paths}/${r.openapi.write_ops}` : "", r.graphql ? `GraphQL ${esc(r.graphql.path)}` : "",
+            r.oidc ? "OIDC" : "", r.jwks ? "JWKS" : "", r.sourcemap ? "source map" : ""].filter(Boolean).map(x => `<span class="tag">${x}</span>`).join(" ")}</td>
+          <td class="m">${(r.auth_signals || []).map(esc).join("<br>") || "—"}${r.unauth_write_ops ? ` <span class="bdg bad">${r.unauth_write_ops}</span>` : ""}</td></tr>`).join("") + "</table></div>" : "")
+      + `<p class="sub">${esc(ap.note)}</p>`;
+  }
   const ed = (ext.edge || {}).result;
   if (ed) {
     html += `<h3 class="exth">${esc(t("ext_edge"))} · ${ed.edge_hosts}</h3>`
@@ -393,7 +404,7 @@ function renderExt(s) {
           + `<p class="sub">${esc(t("bd_by_type"))}: ${cnt(inc.by_type)}</p><p class="sub">${esc(t("bd_by_status"))}: ${cnt(inc.by_status)}</p>`
           + `<p class="sub">${esc(t("bd_inc_note"))}</p>`);
   }
-  ["related", "code", "cloud", "edge", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
+  ["related", "code", "cloud", "edge", "api", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
   $("#extres").innerHTML = html;
 }
 
@@ -932,7 +943,7 @@ $("#cvego").addEventListener("click", startCve);
 $("#svcgo").addEventListener("click", startSvc);
 $("#discogo").addEventListener("click", startDisco);
 $("#lkgo").addEventListener("click", startLookalike);
-["related", "code", "cloud", "edge", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
+["related", "code", "cloud", "edge", "api", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
 $("#seogo").addEventListener("click", startSeo);
 $("#seoadd").addEventListener("click", addSeoUrl);
 $("#seourl").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addSeoUrl(); } });

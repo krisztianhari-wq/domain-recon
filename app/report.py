@@ -303,6 +303,12 @@ def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
     if r:
         out.append(("Related domains" if en else "Kapcsolódó domainek") + f" ({len(r['candidates'])}): "
                    + (", ".join(x["domain"] for x in r["candidates"][:40]) or "—"))
+    a = (ext.get("api") or {}).get("result")
+    if a:
+        out.append(("API inventory" if en else "API-leltár") + f" ({a['hosts_with_api']} " + ("hosts" if en else "host") + f", {a['endpoints_total']} "
+                   + ("endpoints" if en else "végpont") + f", {a['write_ops_total']} " + ("write ops" if en else "írási művelet")
+                   + f", {a['unauth_write_ops_total']} " + ("without auth" if en else "hitelesítés nélkül") + "): "
+                   + "; ".join(f"{r['host']} [{', '.join(r['auth_signals']) or '—'}]" for r in a["hosts"][:15]))
     e = (ext.get("edge") or {}).get("result")
     if e:
         out.append("CDN/WAF" + f" ({e['edge_hosts']}): " + (", ".join(f"{k} {v}" for k, v in e["providers"].items()) or "—")
