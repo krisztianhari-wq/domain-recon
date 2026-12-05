@@ -1,6 +1,7 @@
 """app/pin.py: az aktív próbák klienséhez kötött (DNS-rebinding-álló) kapcsolat – helyi szerverrel, hálózat nélkül."""
 import asyncio
 import unittest
+from unittest import mock
 
 import httpx
 
@@ -74,3 +75,47 @@ class PinTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PinSelfTest(unittest.TestCase):
+    """Codex #18: az indulási önteszt, és a httpx/httpcore belső attribútum hiányának szimulálása."""
+
+    def tearDown(self):
+        pin._BROKEN = None
+
+    def test_selftest_passes_on_current_libraries(self):
+        self.assertTrue(asyncio.run(pin.selftest()))
+        self.assertIsNone(pin._BROKEN)
+
+    def test_missing_internal_attribute_disables_pinned_requests(self):
+        class Pool:                      # nincs _network_backend
+            pass
+
+        class FakeTransport:
+            def __init__(self, **kw):
+                self._pool = Pool()
+
+        with mock.patch.object(pin.httpx, "AsyncHTTPTransport", FakeTransport):
+            self.assertFalse(asyncio.run(pin.selftest()))
+            self.assertIn("self-test failed", pin._BROKEN)
+            with self.assertRaises(pin.PinUnavailable):
+                pin.pinned_client(lambda ip: True)
+
+    def test_after_failure_no_client_is_built_even_with_good_libraries(self):
+        pin._BROKEN = "boom"
+        with self.assertRaises(pin.PinUnavailable):
+            pin.pinned_client(lambda ip: True)
+
+    def test_backend_that_does_not_stick_is_detected(self):
+        class Pool:
+            _network_backend = None
+
+            def __setattr__(self, k, v):
+                pass                       # a beállítás elnyelődik
+
+        class FakeTransport:
+            def __init__(self, **kw):
+                self._pool = Pool()
+
+        with mock.patch.object(pin.httpx, "AsyncHTTPTransport", FakeTransport):
+            self.assertFalse(asyncio.run(pin.selftest()))

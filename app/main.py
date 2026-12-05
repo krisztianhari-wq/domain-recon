@@ -21,7 +21,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, brandefense, cvedb, engine, orgip, report, seocheck
+from . import __version__, brandefense, cvedb, engine, orgip, pin, report, seocheck
 from .db import DB
 from .ports import resolve_profile
 
@@ -262,6 +262,8 @@ async def vulndb_update():
 
 # induláskor: ha a vulndb hiányzik vagy 7 napnál régebbi, háttérszálon frissít (RECON_VULNDB_AUTO=0 kikapcsolja)
 app.router.add_event_handler("startup", cvedb.auto_update_in_background)
+# induláskor: a DNS-pinelés (SSRF-határ) önellenőrzése; hibánál a pinelt kérések tiltva maradnak, hangos naplóval
+app.router.add_event_handler("startup", pin.selftest)
 
 
 @app.get("/robots.txt")
