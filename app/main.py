@@ -201,6 +201,7 @@ def _attach_ai(s: dict) -> dict:
     """AI Recon futásnál az AI-összefoglaló és az ügynök következtetései a klasszikus riportba (HTML/PDF/MD/JSON)."""
     if not str(s.get("id", "")).startswith("ai-"):
         return s
+    from app.airecon import coverage as rcov
     from app.airecon.store import Store
     st = Store(db)
     run = st.get_run(s["id"])
@@ -213,6 +214,7 @@ def _attach_ai(s: dict) -> dict:
                    # az AI-PDF (aipdf) címlapjához és futás-adataihoz
                    **{k: run.get(k) for k in ("id", "seeds", "started", "finished", "budget_usd", "opts", "tokens",
                                               "diff", "prev_run")},
+                   "coverage": rcov.for_run(run, db.hosts(s["id"])),
                    "agents": len({e["payload"].get("agent") or "main" for e in ev}),
                    "tool_calls": sum(1 for e in ev if e["kind"] == "tool_call")}
     return s

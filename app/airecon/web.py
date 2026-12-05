@@ -13,6 +13,7 @@ import re
 from fastapi import APIRouter, HTTPException, Request
 
 from app import ipgroup
+from app.airecon import coverage as rcov
 from app.airecon import graph as rgraph
 from app.airecon.agent import ALL_TOOLS
 from app.airecon import run as rrun
@@ -116,6 +117,7 @@ def make_router(db) -> APIRouter:
         # a Találatok mérő ugyanazzal az IP-szintű összevonással számol, mint a „N critical” jelvény
         run["sev_counts"] = ipgroup.severity_counts(
             db.hosts(run_id), [e["payload"] for e in store.events(run_id) if e["kind"] == "finding"], rtools._findings)
+        run["coverage"] = rcov.for_run(run, db.hosts(run_id))     # host × ellenőrzés mátrix (nem a nyers jelölések)
         return run
 
     @r.get("/run/{run_id}/events")

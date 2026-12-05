@@ -15,7 +15,8 @@ import re
 
 from app import engine as _engine
 from app import orgip
-from app.airecon.scope import PASSIVE, Scope, ip_class, may_portscan, normalize_target
+from app.airecon import coverage as cov
+from app.airecon.scope import ACTIVE, APPROVAL, PASSIVE, Scope, ip_class, may_portscan, normalize_target
 from app.psl import registrable
 
 MAX_HOSTS_PER_CALL = 50
@@ -33,6 +34,14 @@ class ToolContext:
         self.scan_id = scan_id
         self.scope = scope
         self.opts = opts or {}
+        self._cov: cov.Coverage | None = None
+
+    @property
+    def cov(self) -> cov.Coverage:
+        """A futás lefedettségi jelölései (lásd coverage.py); a scan-azonosító egyben a futás azonosítója."""
+        if self._cov is None:
+            self._cov = cov.Coverage(self.db, self.scan_id, self.scope.seeds)
+        return self._cov
 
     def engine(self, **override) -> _engine.Engine:
         s = self.db.get_scan(self.scan_id)
@@ -128,6 +137,28 @@ TOOLS = [
                     "WordPress REST). Reports reachable paths that differ from the host's 404 baseline and flags admin/"
                     "control surfaces on the public edge. Worth running on API gateways, admin panels, and live web "
                     "hosts with an unclear role; it does not brute-force large wordlists.",
+     "input_schema": _schema({"hosts": _HOSTS})},
+    {"name": "coverage_matrix",
+     "description": "Coverage of this run: for every inventory host, the state of each check (resolve, portscan, "
+                    "fingerprint, cve, exposed_tools, content_discovery, tls_pq, posture): done, error, skipped_rule "
+                    "(scope / CDN policy), skipped_budget, n_a (not applicable), pending (not run yet). Use it to find "
+                    "what is still missing before you finish. 'gaps' lists only hosts with a missing check, 'totals' only "
+                    "the per-check counts, 'all' every cell (paged by 100).",
+     "input_schema": _schema({"filter": {"type": "string", "enum": ["gaps", "totals", "all"]},
+                              "page": {"type": "integer", "description": "0-based page number (filter 'all')."}})},
+    {"name": "scope_decision",
+     "description": "The scope gate's decision and provenance for hosts or IPs: active_allowed, "
+                    "manual_approval_required or passive_only, with the evidence behind it (seed domain, shared TLS "
+                    "certificate, shared name server, earlier run, shared IP, RIPE prefix), where it was found "
+                    "(found_by, depth) and whether it may be port-scanned. For a name that is not in the inventory it "
+                    "answers what the decision would be. Read-only; it does not change any rule.",
+     "input_schema": _schema({"targets": {"type": "array", "items": {"type": "string"},
+                                           "description": f"Hosts or IPs (max {MAX_HOSTS_PER_CALL})."}})},
+    {"name": "tls_posture",
+     "description": "Measured quantum resilience and certificate quality per host, structured from the port scan: per "
+                    "measured port the protocol (tls / starttls / ssh), verdict (hybrid, pq_supported, classical, "
+                    "classical_negotiated, unknown), key exchange, auth (weak = RSA<2048 or MD5/SHA-1) and advice codes. "
+                    "Hosts without a measurement say why (not scanned, CDN policy, no TLS/SSH service).",
      "input_schema": _schema({"hosts": _HOSTS})},
 ]
 TOOL_NAMES = [t["name"] for t in TOOLS]
@@ -405,6 +436,53 @@ async def _add_targets(ctx, a):
     return {"added": res["added"], "skipped": skipped + res["skipped"], "depth": depth}
 
 
+_PHASE_CHECKS = {"port_scan": ["portscan", "fingerprint", "tls_pq", "cve"], "cve_check": ["cve"],
+                 "exposed_tools": ["exposed_tools"], "content_discovery": ["content_discovery"]}
+
+
+def _cov_phase(ctx: ToolContext, tool: str, hosts: list[str], skipped: list[dict]) -> None:
+    """Lefedettségi jelölés egy fázis után (a kihagyottak és az eredmény nélküliek). A nyilvántartás hibája nem
+    buktathatja el az eszköz eredményét."""
+    try:
+        _cov_phase_marks(ctx, tool, hosts, skipped)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _cov_phase_marks(ctx: ToolContext, tool: str, hosts: list[str], skipped: list[dict]) -> None:
+    """Lefedettségi jelölés egy fázis után: a szabály miatt kihagyottak, és amelyiknek a fázis után sincs eredménye."""
+    checks = _PHASE_CHECKS[tool]
+    for sk in skipped:
+        r = sk.get("reason", "")
+        if r.startswith("scope") or r.startswith("CDN"):
+            ctx.cov.mark_many([sk["target"]], checks if r.startswith("scope") else checks[:3], cov.SKIP_RULE, r)
+    err = (ctx.db.get_scan(ctx.scan_id) or {}).get("error") or "no result recorded (phase failed or host not scannable)"
+    inv = {h["host"]: h for h in ctx.db.hosts(ctx.scan_id)}
+    for name in hosts:
+        h = inv.get(name)
+        if not h:
+            continue
+        for c in checks:
+            if cov.cell(h, c, {}, {})[0] == cov.PENDING:
+                ctx.cov.mark(name, c, cov.ERROR, err)
+    ctx.cov.save()
+
+
+def mark_failed(ctx: ToolContext, tool: str, args: dict, why: str) -> None:
+    """Az eszköz hibával / időkorláttal ért véget: a kért hostok érintett ellenőrzései `error`-ként jelölve."""
+    if tool not in _PHASE_CHECKS:
+        return
+    try:                                   # a jelölés hibája nem fedheti el az eredeti hibát
+        inv = {h["host"] for h in ctx.db.hosts(ctx.scan_id)}
+        for n in args.get("hosts") or []:
+            n = (n or "").strip().lower().rstrip(".")
+            if n in inv:
+                ctx.cov.mark_many([n], _PHASE_CHECKS[tool], cov.ERROR, why)
+        ctx.cov.save()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def _port_scan(ctx, a):
     if a["profile"] == "full" and not ctx.opts.get("allow_full"):
         return {"error": "profile 'full' is disabled for this run (it can take hours per filtered host); "
@@ -426,6 +504,7 @@ async def _port_scan(ctx, a):
     # A verzió-alapú CVE-ellenőrzés olcsó (GET + a friss bannerek) → minden kiválasztott hoston kötelezően
     # lefut, nem az ügynök válogat (különben ugyanazon a szerveren egyes hostok kimaradnak).
     await ctx.engine().run_cve(hosts=hosts)
+    _cov_phase(ctx, "port_scan", hosts, skipped + policy)
     return _phase_result(ctx, [h for h in hosts if h not in {p["target"] for p in policy}], skipped + policy)
 
 
@@ -434,6 +513,7 @@ async def _cve(ctx, a):
     hosts, gated = await _gate(ctx, hosts)
     skipped += gated
     await ctx.engine().run_cve(hosts=hosts)
+    _cov_phase(ctx, "cve_check", hosts, skipped)
     return _phase_result(ctx, hosts, skipped)
 
 
@@ -442,6 +522,7 @@ async def _svc(ctx, a):
     hosts, gated = await _gate(ctx, hosts)
     skipped += gated
     await ctx.engine().run_svc(hosts=hosts)
+    _cov_phase(ctx, "exposed_tools", hosts, skipped)
     return _phase_result(ctx, hosts, skipped)
 
 
@@ -450,14 +531,127 @@ async def _disco(ctx, a):
     hosts, gated = await _gate(ctx, hosts)
     skipped += gated
     await ctx.engine().run_disco(hosts=hosts)
+    _cov_phase(ctx, "content_discovery", hosts, skipped)
     return _phase_result(ctx, hosts, skipped)
+
+
+async def _coverage(ctx, a):
+    m = ctx.cov.live(ctx.db.hosts(ctx.scan_id))
+    out = {"checks": m["checks"], "n_hosts": m["n_hosts"], "totals": m["totals"]}
+    if a["filter"] == "gaps":
+        g = cov.gaps(m, 100)
+        out["hosts_with_gaps"] = g
+        out["note"] = ("pending = not run yet; skipped_rule = scope / CDN policy (do not retry); error = the check "
+                       "failed (retry on fewer hosts or explain); n_a cells are not listed")
+    elif a["filter"] == "all":
+        page = max(0, int(a["page"]))
+        out.update({"page": page, "pages": (len(m["rows"]) + PAGE - 1) // PAGE,
+                    "rows": m["rows"][page * PAGE:(page + 1) * PAGE]})
+    return out
+
+
+PROV_TEXT = {
+    "seed": "the host is a seed of this run",
+    "seed_domain": "the name is under a seed's registered domain",
+    "ct_san": "it appears in a TLS certificate that also names a seed domain",
+    "shared_ns": "its domain uses the organisation's own (non-shared) name servers",
+    "previous_run": "it was in an earlier AI Recon run of the same seeds",
+    "classic_scan": "it was in an earlier classic scan of the same seed",
+    "import": "it comes from an operator-supplied list (import / external monitoring)",
+    "shared_ip": "it shares a non-CDN IP with a host that is in scope",
+    "org_prefix": "its IP is in a registry prefix of the organisation (org_ip_lookup)",
+    "lookalike": "it is a lookalike / typosquat domain owned by someone else",
+    "lead": "an agent lead without ownership evidence",
+}
+DECISION_TEXT = {
+    ACTIVE: "Active checks are allowed.",
+    APPROVAL: "No ownership evidence: active checks still run (operator decision) but the host is flagged for human "
+              "review. Say so when you report it.",
+    PASSIVE: "Third-party domain: active checks (port scan, CVE, tools, content discovery) are refused; passive only.",
+}
+
+
+async def _scope_decision(ctx, a):
+    dec = await refresh_scope(ctx)
+    inv = {h["host"]: h for h in ctx.db.hosts(ctx.scan_id)}
+    out = []
+    for t in a["targets"][:MAX_HOSTS_PER_CALL]:
+        n = normalize_target(t)
+        if not n:
+            out.append({"target": t, "error": "invalid target"})
+            continue
+        name = n[1]
+        h = inv.get(name)
+        if h:
+            d, prov = dec[name]
+        else:       # nincs a leltárban: mi lenne a döntés, ha felvennénk (szülő és IP nélkül, csak név alapján)
+            d, prov = ctx.scope.decide_all([{"host": name, "ips": [], "found_by": ""}])[name]
+        item = {"target": name, "in_inventory": bool(h), "decision": d, "provenance": prov,
+                "explanation": [PROV_TEXT.get(p.split(":")[0], p) + (f" ({p.split(':', 1)[1]})" if p.startswith("lead:") else "")
+                                for p in prov] or ["no ownership evidence found"],
+                "decision_note": DECISION_TEXT[d], "active_checks_allowed": d != PASSIVE,
+                "needs_human_review": d == APPROVAL}
+        if h:
+            c = _cdn(h)
+            item.update({"found_by": h.get("found_by"), "depth": Scope.depth(h),
+                         "may_expand_from_here": ctx.scope.may_expand(h)[0],
+                         "port_scan": "refused by policy: CDN/cloud IPs (" + c + ")" if c else "allowed"})
+        else:
+            item["note"] = "not in the inventory: this is what the decision would be if it were added"
+        out.append(item)
+    return {"results": out, "max_depth": ctx.scope.max_depth, "seed_domains": sorted(ctx.scope.roots)}
+
+
+_VERDICT_RANK = ["classical", "classical_negotiated", "unknown", "pq_supported", "hybrid"]   # a legrosszabb elöl
+
+
+def _pq_ports(h: dict) -> list[dict]:
+    pq = h.get("pq") or {}
+    out = []
+    for e in ([pq] if pq else []) + list(pq.get("others") or []):
+        cert = e.get("cert") or {}
+        kex = e.get("kex") or {}
+        item = {"port": e.get("port"), "proto": e.get("proto") or (f"starttls-{e['starttls']}" if e.get("starttls") else "tls"),
+                "verdict": e.get("verdict"), "browser": e.get("browser"),
+                "kex": {k: kex.get(k) for k in ("group", "status", "tls", "pq_supported")},
+                "auth": e.get("auth"), "advice": e.get("advice") or []}
+        scal = {k: v for k, v in cert.items() if isinstance(v, (str, int, float, bool)) or v is None}
+        if scal:
+            item["cert"] = dict(list(scal.items())[:12])
+        if e.get("ssh"):
+            item["ssh"] = {k: e["ssh"].get(k) for k in ("pq_kex", "pq_first", "banner")}
+        if e.get("note"):
+            item["note"] = e["note"]
+        out.append(item)
+    return out
+
+
+async def _tls_posture(ctx, a):
+    hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    inv = {h["host"]: h for h in ctx.db.hosts(ctx.scan_id)}
+    rows, counts = [], {}
+    for name in hosts:
+        h = inv[name]
+        ports = _pq_ports(h)
+        if not ports:
+            state, why = cov.cell(h, "tls_pq", ctx.cov.marks, ctx.cov.domains)
+            rows.append({"host": name, "measured": False, "state": state,
+                         "reason": why or ("not port-scanned yet: run port_scan" if state == cov.PENDING else state)})
+            continue
+        vs = [p["verdict"] for p in ports if p.get("verdict")]
+        worst = next((v for v in _VERDICT_RANK if v in vs), "unknown")
+        counts[worst] = counts.get(worst, 0) + 1
+        rows.append({"host": name, "measured": True, "worst_verdict": worst,
+                     "weak_auth": any(p.get("auth") == "weak" for p in ports), "ports": ports})
+    return {"hosts": rows, "worst_verdict_counts": counts, "skipped": skipped}
 
 
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
              "dns_probe": _dns_probe, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
              "cloud_buckets": lambda c, a: _ext(c, "cloud", a), "code_search": lambda c, a: _ext(c, "code", a),
              "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
-             "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco}
+             "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco,
+             "coverage_matrix": _coverage, "scope_decision": _scope_decision, "tls_posture": _tls_posture}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:
@@ -490,4 +684,6 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:
     except _engine.Cancelled:
         raise
     except Exception as e:  # noqa: BLE001
-        return {"error": f"{e.__class__.__name__}: {e}"[:300]}
+        msg = f"{e.__class__.__name__}: {e}"[:300]
+        mark_failed(ctx, name, args, msg)
+        return {"error": msg}

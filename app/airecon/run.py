@@ -11,7 +11,9 @@ import time
 from app import brandefense
 from app.airecon import diff as rdiff
 from app.airecon import tools as rtools
-from app.airecon.agent import DEFAULT_MODEL, SUMMARY_PROMPT, Agent, run_critical, scanner_highlights, scanner_note
+from app.airecon import agent as _agent
+from app.airecon.agent import (DEFAULT_MODEL, SUMMARY_PROMPT, Agent, coverage_note, run_critical, scanner_highlights,
+                               scanner_note)
 from app.engine import scannable
 from app.airecon.anon import Anonymizer
 from app.airecon.scope import DEFAULT_MAX_DEPTH, Scope, normalize_target
@@ -163,7 +165,7 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
                 model: str = DEFAULT_MODEL, effort: str = "medium", max_depth: int = DEFAULT_MAX_DEPTH,
                 allow_full: bool = False, anon: bool | None = None, client=None, log=None,
                 run_id: str | None = None, registry: dict | None = None,
-                started_by: str | None = None) -> tuple[str, dict]:
+                started_by: str | None = None, baseline: bool | None = None) -> tuple[str, dict]:
     norm = [n for n in (normalize_target(s) for s in seeds) if n]
     if not norm:
         raise ValueError("no valid seed (domain or IP)")
@@ -194,7 +196,8 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
         carry = await _carry_over(db, store, run_id, ctx.engine())
         carry += await _brandefense(store, run_id, ctx.engine(), domains)
         db.set_status(run_id, "done")
-        result = await agent.run(_kickoff([v for _, v in norm], seeded["added"], max_depth) + carry)
+        result = await agent.run(_kickoff([v for _, v in norm], seeded["added"], max_depth) + carry,
+                                 baseline=_agent.BASELINE if baseline is None else baseline)
     except (asyncio.CancelledError, KeyboardInterrupt):
         store.update_run(run_id, status="canceled", finished=int(time.time()))
         raise
@@ -231,6 +234,8 @@ async def late_report(db, run_id: str, client=None, log=None) -> str:
     prev = store.previous_run(run_id)
     changes = rdiff.diff(prev["snapshot"], snap) if prev else None
     store.update_run(run_id, snapshot=snap, diff=changes, prev_run=prev["id"] if prev else None)
+    ctx.cov.load(run.get("coverage"))
+    ctx.cov.freeze("interrupted")              # ami nem futott le, `not_run` (megszakadt futás)
     rows = [rtools._row(h) for h in db.hosts(run_id)]
     found = [{**rtools._row(h), "details": rtools._findings(h)[:12]} for h in db.hosts(run_id) if rtools._findings(h)]
     log_lines = [{"kind": e["kind"], **{k: v for k, v in e["payload"].items() if k in ("text", "title", "host", "severity",
@@ -245,7 +250,7 @@ async def late_report(db, run_id: str, client=None, log=None) -> str:
         extra += (" Add a section 'Changes since the previous run' (" + time.strftime("%Y-%m-%d", time.gmtime(prev["started"]))
                   + "): " + json.dumps(changes, ensure_ascii=False) + " Hosts in not_rescanned were not port-scanned "
                   "in this run: list them as not re-checked, not as changes.")
-    extra += scanner_note(scanner_highlights(db, run_id))
+    extra += scanner_note(scanner_highlights(db, run_id)) + coverage_note(ctx.cov.matrix)
     body = json.dumps(data, ensure_ascii=False, default=str)[:350000]
     text = await agent._summary([], content=SUMMARY_PROMPT + "\n\n" + agent.anon.out(extra + "\n\nDATA:\n" + body))
     crit = run_critical(db.hosts(run_id), store.events(run_id))
