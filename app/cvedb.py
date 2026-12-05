@@ -291,7 +291,7 @@ def match(vendor: str, product: str, version: str | None, banner: str | None = N
             cvss = f"CVSS {c['score']}" if c["score"] is not None else "CVSS ?"
             out.append({
                 "id": f"vulndb-{c['id'].lower()}", "cve": c["id"], "severity": sev, "method": method,
-                "source": "vulndb", "client_only": client,
+                "source": "vulndb", "product": label, "client_only": client,
                 "title": f"{label} – {c['id']} (NVD, {cvss})" + (" – csak kliensoldali" if client else ""),
                 "title_en": f"{label} – {c['id']} (NVD, {cvss})" + (" – client-side only" if client else ""),
                 "evidence": f"{label}{src_hu} – CPE-illesztés ({r['vendor']}:{r['product']}), verzió-egyezés, "

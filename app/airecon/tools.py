@@ -197,10 +197,42 @@ TOOL_NAMES = [t["name"] for t in TOOLS]
 
 
 # ------------------------------- segédek -------------------------------
+_SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+def _vulndb_groups(fs: list[dict]) -> list[dict]:
+    """A vulndb verzió-illesztésének CVE-i termék+verziónként EGY leletté (egy elavult Apache 69 CVE-je egy kockázat):
+    a legsúlyosabb súlyosság, a darabszám súlyosságonként, és a legfontosabb CVE-k (KEV előbb, aztán EPSS, súlyosság).
+    Így az ügynök, a kritikus-számláló, a riport és a fázis-részletek korlátja sem fullad bele."""
+    groups: dict[tuple, list[dict]] = {}
+    for f in fs:
+        label = f.get("product") or str(f.get("title_en") or f.get("title") or "").split(" – ")[0]
+        groups.setdefault((label, f.get("method") or "version"), []).append(f)
+    out = []
+    for (label, method), items in groups.items():
+        items.sort(key=lambda f: (not f.get("kev"), -(f.get("epss") or 0), _SEV_RANK.get(f.get("severity"), 5), f.get("cve") or ""))
+        sev = min((f.get("severity") for f in items), key=lambda s: _SEV_RANK.get(s, 5))
+        counts = {s: n for s in _SEV_RANK if (n := sum(1 for f in items if f.get("severity") == s))}
+        kev = [f["cve"] for f in items if f.get("kev")]
+        epss = [f["epss"] for f in items if f.get("epss") is not None]
+        out.append({"kind": "cve", "id": f"vulndb:{label}", "severity": sev, "method": method,
+                    "title": f"{label}: {len(items)} known CVEs by version match (NVD)"
+                             + (f", {len(kev)} known exploited (KEV)" if kev else "")
+                             + (" – distro package, backport possible" if method == "version-distro" else ""),
+                    "cve": " / ".join(f["cve"] for f in items[:5]), "cve_count": len(items), "by_severity": counts,
+                    **({"kev": True, "kev_cves": kev[:10]} if kev else {}),
+                    **({"epss": max(epss)} if epss else {})})
+    return out
+
+
 def _findings(d: dict) -> list[dict]:
     out = []
     for kind in ("vuln", "cve", "svc", "disco"):
-        for f in d.get(kind) or []:
+        fs = d.get(kind) or []
+        if kind == "cve":
+            out += _vulndb_groups([f for f in fs if f.get("source") == "vulndb"])
+            fs = [f for f in fs if f.get("source") != "vulndb"]
+        for f in fs:
             out.append({"kind": kind, "id": f.get("id"), "severity": f.get("severity"),
                         "title": f.get("title_en") or f.get("title"), "cve": f.get("cve"),
                         **({"kev": True} if f.get("kev") else {}),

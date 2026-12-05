@@ -150,6 +150,16 @@ How you work
 - dns_email_posture returns the interpreted mail/DNS policy of a domain (SPF lookup limit, DMARC enforcement, DKIM key
   size, MTA-STS policy, DNSSEC chain). Run it once per organization domain; report its warn/bad items as findings, and
   never treat "no DKIM selector found" as a missing DKIM.
+- Version-matched CVEs from the local vulnerability database (NVD CPE version ranges) arrive grouped: one finding
+  per product+version (id "vulndb:<product> <version>", cve_count, by_severity, kev_cves, and in `cve` the most
+  important ids: known exploited first, then highest EPSS). Report each group as ONE risk ("outdated <product>
+  <version>", fix: upgrade to a supported release); name its KEV CVEs and at most three others with the highest
+  EPSS, never list every CVE. Merge the same product+version seen on several hosts into one item that lists the
+  hosts. method=version-distro means a distribution package (Ubuntu, Debian, RHEL ...): distros backport fixes
+  without changing the version, so present it as "verify against the distribution's security advisories" and rate
+  it lower unless it contains a KEV CVE. A version match is not proof of exploitability. Hand-written checks (ids
+  without "vulndb:") stay separate items: their evidence states extra conditions (e.g. only with HTTP/2, only on
+  Windows, presence only, version not readable) that you must keep.
 - CVE findings carry kev=true when CISA lists them as known exploited and an EPSS score (exploitation probability):
   rank risks with them. IP records may include passive Shodan InternetDB data (idb: ports, CPEs, CVEs) – treat it as
   third-party, possibly stale data and confirm with your own checks. Hosts with the same favicon hash likely run the
@@ -192,8 +202,9 @@ SUMMARY_PROMPT = """The run is over. Write the final report in English, in Markd
 security team. Sections: Executive summary (3-5 sentences), Critical and high risks (each: what, where, why it
 matters, fix), Attack paths (if any), Recommended actions (prioritized), Coverage (what was mapped, what was not and
 why, e.g. budget, scope rules, refusals; the harness appends the full host x check coverage table, so do not repeat it:
-explain only the gaps and their reasons). Use only facts from this run's tool results; do not invent hosts,
-versions or CVEs. Do not call any tool."""
+explain only the gaps and their reasons). Group version-matched CVEs as your instructions say: one item per
+product+version (ids "vulndb:..."), hosts merged, KEV and highest-EPSS CVEs named, distro packages marked "verify".
+Use only facts from this run's tool results; do not invent hosts, versions or CVEs. Do not call any tool."""
 
 
 def scanner_highlights(db, scan_id: str, limit: int = 40) -> list[dict]:
@@ -203,7 +214,8 @@ def scanner_highlights(db, scan_id: str, limit: int = 40) -> list[dict]:
     for h in db.hosts(scan_id):
         for f in rtools._findings(h):
             if f.get("severity") in ("critical", "high"):
-                out.append({"host": h["host"], **{k: f[k] for k in ("severity", "kind", "id", "title", "cve", "kev", "epss")
+                out.append({"host": h["host"], **{k: f[k] for k in ("severity", "kind", "id", "title", "cve", "kev", "epss",
+                                                                        "cve_count", "kev_cves", "method")
                                                    if f.get(k) is not None}})
     out.sort(key=lambda f: (f["severity"] != "critical", not f.get("kev"), f["host"]))
     return out[:limit]
@@ -221,7 +233,8 @@ def scanner_note(items: list[dict]) -> str:
     return ("\n\nAutomatic scanner findings (version/banner based, not verified by you) with severity critical or high: "
             + json.dumps(items, ensure_ascii=False) + "\nEvery CRITICAL item above must appear in 'Critical and high "
             "risks': either rated critical, or with an explicit one-line reason why you rate it lower (e.g. version-only "
-            "match, backport possible, not reachable). Do not leave any of them out silently.")
+            "match, backport possible, not reachable). Do not leave any of them out silently. A \"vulndb:\" item is "
+            "already one group (all CVEs of one product+version); the same id on several hosts is one item.")
 
 
 def coverage_note(matrix: dict | None) -> str:

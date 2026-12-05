@@ -189,6 +189,33 @@ class HybridTest(_Tmp):
         self.assertIn("epss", f)
 
 
+class AiGroupingTest(_Tmp):
+    """Az AI Recon a vulndb-CVE-ket termék+verziónként egy leletként látja (szabály a promptban)."""
+
+    def test_grouped_per_product_version(self):
+        from app import ipgroup
+        from app.airecon import agent, tools
+        prods = []
+        manual = cvescan.version_cves("Apache/2.4.49 (Unix)", "", prods)
+        manual += cvescan.banner_cves([{"port": 22, "banner": "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10"}], prods)
+        cve = cvescan.combine(manual, prods)
+        host = {"host": "a.example", "ips": ["192.0.2.1"], "cve": cve}
+        fs = {f["id"]: f for f in tools._findings(host)}
+        g = fs["vulndb:http server 2.4.49"]
+        self.assertEqual((g["cve_count"], g["severity"], g["method"]), (2, "critical", "version"))
+        self.assertTrue(g["kev"])
+        self.assertEqual(set(g["kev_cves"]), {"CVE-2021-41773", "CVE-2021-42013"})
+        s = fs["vulndb:openssh 8.9p1"]
+        self.assertEqual(s["method"], "version-distro")
+        self.assertTrue(s["cve"].startswith("CVE-2024-6387"))           # legnagyobb EPSS elöl
+        self.assertIn("openssh-sshole", fs)                              # kézi lelet külön marad
+        # a kritikus-számláló a csoportot egynek veszi, egy másik hostnév ugyanazon az IP-n sem duplázza
+        twin = {**host, "host": "b.example"}
+        self.assertEqual(ipgroup.critical_count([host, twin], [], tools._findings), 1)
+        self.assertIn("vulndb:", agent.SYSTEM)
+        self.assertIn("vulndb:", agent.SUMMARY_PROMPT)
+
+
 class FallbackTest(_Tmp):
     with_db = False
 
