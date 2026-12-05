@@ -4,8 +4,9 @@ Mindhárom védelmi célú, olvasó művelet:
 - Felhő-tárhelyek: a szervezet nevéből képzett tárhelynevekre egy-egy GET a tárhely gyökerére (S3, GCS) ill. DNS
   (Azure tárfiók) + gyakori konténernevek listázása. Objektumot NEM töltünk le; a listából csak a darabszám marad.
   A név egyezése nem bizonyít tulajdont – a találatot ellenőrizni kell.
-- Kódkeresés: a GitHub kódkeresője (token kell: GITHUB_TOKEN, RECON_GITHUB_TOKEN_FILE vagy a `gh` CLI bejelentkezése).
-  A találatokból hostneveket és (maszkolt) titok-mintákat emelünk ki; kulcsot soha nem próbálunk ki.
+- Kódkeresés: több szolgáltató – GitHub (token kell: GITHUB_TOKEN, RECON_GITHUB_TOKEN_FILE vagy a `gh` CLI), GitLab (kulcs
+  nélkül a nyilvános projektek névkeresése; GITLAB_TOKEN / RECON_GITLAB_TOKEN_FILE mellett kódkeresés), Codeberg (névkeresés).
+  A kulcs nélküli forrás csendben kimarad, az állapot a `sources`-ban látszik. A találatokból hostneveket és (maszkolt) titok-mintákat emelünk ki; kulcsot soha nem próbálunk ki.
 - Kapcsolódó domainek: (1) a szervezet SAJÁT névszervereit használó más domainek (HackerTarget findshareddns, ingyenes,
   napi kb. 20 lekérdezés), (2) a seed tanúsítványaiban (CT) együtt szereplő más domainek, (3) a leltár TLS-tanúsítványainak
   más domainjei. Nagy szolgáltatói névszervert (Cloudflare, AWS, …) nem kérdezünk le: az több millió idegen domain.
@@ -159,13 +160,26 @@ def _scan_fragment(text: str, domain: str) -> tuple[set, list]:
     return hosts, secrets
 
 
-async def code_search(domain: str, brand: str | None = None) -> dict:
+def _own(owner: str, brand: str | None) -> bool:
+    """A tulajdonos-névtér tartalmazza a márkanevet (gyenge, de olcsó tulajdon-jelzés; NEM bizonyíték)."""
+    return bool(brand) and len(brand) >= 3 and brand.lower() in (owner or "").lower()
+
+
+def _item(provider: str, repo: str, path: str, url: str, brand: str | None, **kw) -> dict:
+    own = _own(repo.split("/")[0], brand)
+    return {"provider": provider, "repo": repo, "path": path, "url": url, "hosts": set(), "secrets": [],
+            "own_org": own, "ownership": "namespace-match" if own else "unverified", **kw}
+
+
+async def _github_code(domain: str, brand: str | None) -> tuple[list[dict], int, dict]:
+    """GitHub-kódkeresés (token kell). -> (találatok, összes, forrás-állapot)."""
     token = github_token()
     if not token:
-        return {"error": "no GitHub token configured (GITHUB_TOKEN / RECON_GITHUB_TOKEN_FILE)"}
+        return [], 0, {"provider": "github", "status": "skipped", "error": "no token (GITHUB_TOKEN / RECON_GITHUB_TOKEN_FILE)"}
     queries = [f'"{domain}"', f'"{domain}" password', f'"{domain}" secret', f'"{domain}" token']
     items: dict[str, dict] = {}
     total = 0
+    err = None
     headers = {**UA, "Authorization": f"Bearer {token}", "Accept": "application/vnd.github.text-match+json",
                "X-GitHub-Api-Version": "2022-11-28"}
     async with httpx.AsyncClient(headers=headers, timeout=20) as client:
@@ -175,31 +189,148 @@ async def code_search(domain: str, brand: str | None = None) -> dict:
             try:
                 r = await client.get("https://api.github.com/search/code", params={"q": q, "per_page": 30})
             except Exception as e:  # noqa: BLE001
-                return {"error": f"GitHub request failed: {e.__class__.__name__}"}
+                err = f"request failed: {e.__class__.__name__}"
+                break
             if r.status_code in (401, 403, 422, 429):
-                if items:
-                    break
-                return {"error": f"GitHub code search HTTP {r.status_code}"}
+                err = f"HTTP {r.status_code}"
+                break
             data = r.json()
             total = max(total, int(data.get("total_count") or 0))
             for it in data.get("items") or []:
                 key = it.get("html_url")
                 repo = (it.get("repository") or {}).get("full_name", "")
-                owner = repo.split("/")[0].lower()
-                e = items.setdefault(key, {"repo": repo, "path": it.get("path"), "url": key, "hosts": set(), "secrets": [],
-                                           "own_org": bool(brand) and brand.lower() in owner})
+                e = items.setdefault(key, _item("github", repo, it.get("path"), key, brand))
                 for tm in it.get("text_matches") or []:
-                    h, s = _scan_fragment(tm.get("fragment") or "", domain)
+                    h, sc = _scan_fragment(tm.get("fragment") or "", domain)
                     e["hosts"] |= h
-                    e["secrets"] += [x for x in s if x not in e["secrets"]]
+                    e["secrets"] += [x for x in sc if x not in e["secrets"]]
+    st = {"provider": "github", "status": "error" if err and not items else "ok", "n": len(items)}
+    if err:
+        st["error"] = err + (" (partial result)" if items else "")
+    return list(items.values()), total, st
+
+
+def gitlab_token() -> str | None:
+    """GITLAB_TOKEN → RECON_GITLAB_TOKEN_FILE. Opcionális: nélküle a GitLab kódkeresés (blobs) kimarad. Sehol nem naplózzuk."""
+    t = os.environ.get("GITLAB_TOKEN")
+    if t and t.strip():
+        return t.strip()
+    f = os.environ.get("RECON_GITLAB_TOKEN_FILE")
+    if f:
+        try:
+            v = open(f, encoding="utf-8").read().strip()
+            if v:
+                return v
+        except OSError:
+            pass
+    return None
+
+
+REPO_NAME_MAX = 15   # providerenként; csak névegyezés, ezért nem sok
+
+
+async def _gitlab(domain: str, brand: str | None) -> tuple[list[dict], int, dict]:
+    """GitLab: (1) kulcs nélkül a nyilvános projektek névkeresése a márkára; (2) token esetén kódkeresés (blobs) a domainre
+    (a gitlab.com globális kódkeresése bejelentkezést kér). A hiányzó token csendben kihagyja a (2)-t, de az állapotban látszik."""
+    base = os.environ.get("RECON_GITLAB_URL", "https://gitlab.com").rstrip("/")
+    token = gitlab_token()
+    headers = {**UA, **({"PRIVATE-TOKEN": token} if token else {})}
+    items: dict[str, dict] = {}
+    total, notes = 0, []
+    async with httpx.AsyncClient(headers=headers, timeout=20) as client:
+        if brand and len(brand) >= 3:
+            try:
+                r = await client.get(f"{base}/api/v4/projects", params={
+                    "search": brand, "simple": "true", "per_page": 30, "order_by": "last_activity_at", "visibility": "public"})
+                if r.status_code == 200:
+                    for p in (r.json() or [])[:30]:
+                        path = p.get("path_with_namespace") or ""
+                        text = f"{path} {p.get('description') or ''}".lower()
+                        if brand.lower() in text and p.get("web_url"):
+                            items[p["web_url"]] = _item("gitlab", path, "", p["web_url"], brand, match="repo-name")
+                else:
+                    notes.append(f"project search HTTP {r.status_code}")
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"project search failed: {e.__class__.__name__}")
+        if token:
+            try:
+                r = await client.get(f"{base}/api/v4/search", params={"scope": "blobs", "search": domain, "per_page": 30})
+                if r.status_code == 200:
+                    hits = r.json() or []
+                    total = len(hits)
+                    projects: dict[int, dict] = {}
+                    for h in hits:
+                        pid = h.get("project_id")
+                        if pid not in projects:
+                            pr = await client.get(f"{base}/api/v4/projects/{pid}", params={"simple": "true"})
+                            projects[pid] = pr.json() if pr.status_code == 200 else {}
+                        pj = projects[pid]
+                        path = pj.get("path_with_namespace") or f"project-{pid}"
+                        url = f"{pj.get('web_url') or base + '/' + path}/-/blob/{h.get('ref') or 'HEAD'}/{h.get('path') or ''}"
+                        e = items.setdefault(url, _item("gitlab", path, h.get("path") or "", url, brand))
+                        e.pop("match", None)
+                        hs, sc = _scan_fragment(h.get("data") or "", domain)
+                        e["hosts"] |= hs
+                        e["secrets"] += [x for x in sc if x not in e["secrets"]]
+                else:
+                    notes.append(f"code search HTTP {r.status_code}")
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"code search failed: {e.__class__.__name__}")
+        else:
+            notes.append("code search skipped (no GITLAB_TOKEN / RECON_GITLAB_TOKEN_FILE); project names only")
+    out = list(items.values())
+    names = [i for i in out if i.get("match") == "repo-name"]
+    out = [i for i in out if i.get("match") != "repo-name"] + sorted(names, key=lambda i: not i["own_org"])[:REPO_NAME_MAX]
+    st = {"provider": "gitlab", "status": "ok", "n": len(out), "code_search": bool(token)}
+    if notes:
+        st["error"] = "; ".join(notes)
+        if not out and all("failed" in n or "HTTP" in n for n in notes):
+            st["status"] = "error"
+    return out, total, st
+
+
+async def _codeberg(domain: str, brand: str | None) -> tuple[list[dict], int, dict]:
+    """Codeberg (Gitea): kulcs nélkül a nyilvános tárolók névkeresése a márkára (a Gitea nem ad nyilvános kódkeresést)."""
+    if not brand or len(brand) < 3:
+        return [], 0, {"provider": "codeberg", "status": "skipped", "error": "no brand name"}
+    try:
+        async with httpx.AsyncClient(headers=UA, timeout=20) as client:
+            r = await client.get("https://codeberg.org/api/v1/repos/search", params={"q": brand, "limit": 30, "sort": "updated"})
+    except Exception as e:  # noqa: BLE001
+        return [], 0, {"provider": "codeberg", "status": "error", "error": f"request failed: {e.__class__.__name__}"}
+    if r.status_code != 200:
+        return [], 0, {"provider": "codeberg", "status": "error", "error": f"HTTP {r.status_code}"}
+    items = []
+    for p in (r.json().get("data") or []):
+        full = p.get("full_name") or ""
+        if brand.lower() in f"{full} {p.get('description') or ''}".lower() and p.get("html_url"):
+            items.append(_item("codeberg", full, "", p["html_url"], brand, match="repo-name"))
+    items.sort(key=lambda i: not i["own_org"])
+    return items[:REPO_NAME_MAX], 0, {"provider": "codeberg", "status": "ok", "n": len(items[:REPO_NAME_MAX])}
+
+
+async def code_search(domain: str, brand: str | None = None) -> dict:
+    """Több szolgáltatós nyilvános kódkeresés (GitHub, GitLab, Codeberg). Mindenhol ugyanaz: hostnevek + maszkolt titok-minták,
+    kulcsot soha nem próbálunk ki, a tulajdon csak névtér-egyezés (`ownership`), nem bizonyíték. A kulcsot igénylő forrás
+    (GitHub, a GitLab kódkeresése) kulcs nélkül kimarad, az állapot a `sources` listában látszik."""
+    brand = brand or (domain.split(".")[0] if domain else None)
+    results = await asyncio.gather(_github_code(domain, brand), _gitlab(domain, brand), _codeberg(domain, brand))
+    sources = [r[2] for r in results]
+    items = [i for r in results for i in r[0]]
+    total = sum(r[1] for r in results)
+    if not items and all(s["status"] in ("error", "skipped") for s in sources):
+        gh = sources[0]
+        return {"error": "; ".join(f"{s['provider']}: {s.get('error', s['status'])}" for s in sources), "sources": sources,
+                **({"hint": "set GITHUB_TOKEN / RECON_GITHUB_TOKEN_FILE"} if gh["status"] == "skipped" else {})}
     out = []
     all_hosts: set = set()
-    for e in items.values():
+    for e in items:
         all_hosts |= e["hosts"]
         out.append({**e, "hosts": sorted(e["hosts"])[:20], "secrets": e["secrets"][:5]})
-    out.sort(key=lambda x: (not x["secrets"], not x["own_org"], x["repo"]))
-    return {"domain": domain, "total_count": total, "items": out[:60], "hosts_found": sorted(all_hosts)[:200],
-            "note": "Public code only. Secrets are masked and were never tested."}
+    out.sort(key=lambda x: (not x["secrets"], not x["own_org"], x.get("match") == "repo-name", x["provider"], x["repo"]))
+    return {"domain": domain, "total_count": total, "items": out[:80], "hosts_found": sorted(all_hosts)[:200], "sources": sources,
+            "note": "Public code only. Secrets are masked and were never tested. Ownership is a namespace-name match, "
+                    "not proof; 'repo-name' rows only match the brand name in the repository name."}
 
 
 # ------------------------------------------------------------------ kapcsolódó domainek

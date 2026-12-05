@@ -298,7 +298,9 @@ def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
         out.append(("Public code (GitHub)" if en else "Nyilvános kód (GitHub)") + f": {g['total_count']} "
                    + ("hits" if en else "találat") + f"; {len(g['hosts_found'])} " + ("hostnames" if en else "hostnév")
                    + f"; {len(sec)} " + ("files with masked secret patterns" if en else "fájlban maszkolt titok-minta")
-                   + (": " + ", ".join(f"{i['repo']}/{i['path']}" for i in sec[:8]) if sec else ""))
+                   + (": " + ", ".join(f"{i['repo']}/{i['path']}" for i in sec[:8]) if sec else "")
+                   + ("" if not g.get("sources") else " [" + ", ".join(
+                       f"{s['provider']}: {s['status']}" for s in g["sources"]) + "]"))
     r = (ext.get("related") or {}).get("result")
     if r:
         out.append(("Related domains" if en else "Kapcsolódó domainek") + f" ({len(r['candidates'])}): "

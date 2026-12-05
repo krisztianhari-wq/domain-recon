@@ -358,10 +358,11 @@ function renderExt(s) {
     html += `<h3 class="exth">${esc(t("ext_code"))} · ${code.total_count}</h3>`
       + (code.hosts_found.length ? `<p class="sub">${esc(t("ext_hosts"))}: ${code.hosts_found.slice(0, 60).map(h => `<span class="tag">${esc(h)}</span>`).join(" ")}</p>` : "")
       + (code.items.length ? `<div class="tablewrap"><table><tr><th>Repo</th><th>${esc(t("ext_path"))}</th><th>${esc(t("ext_secrets"))}</th></tr>`
-      + code.items.slice(0, 40).map(i => `<tr><td class="m">${esc(i.repo)}${i.own_org ? ` <span class="bdg good">org</span>` : ""}</td>
-        <td class="m"><a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.path)}</a></td>
+      + code.items.slice(0, 40).map(i => `<tr><td class="m"><span class="tag">${esc(i.provider || "github")}</span> ${esc(i.repo)}${i.own_org ? ` <span class="bdg good">org</span>` : ""}</td>
+        <td class="m"><a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.path || (i.match === "repo-name" ? t("ext_repo_name") : i.repo))}</a></td>
         <td class="m">${i.secrets.length ? i.secrets.map(x => `<span class="bdg bad">${esc(x)}</span>`).join(" ") : "—"}</td></tr>`).join("")
-      + `</table></div>` : "") + `<p class="sub">${esc(code.note)}</p>`;
+      + `</table></div>` : "") + `<p class="sub">${(code.sources || []).map(s => esc(s.provider + ": " + s.status + (s.error ? " (" + s.error + ")" : ""))).join(" · ")}</p>`
+      + `<p class="sub">${esc(code.note)}</p>`;
   }
   const cl = (ext.cloud || {}).result;
   if (cl) {

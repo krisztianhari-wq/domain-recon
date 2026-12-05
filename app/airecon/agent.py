@@ -144,7 +144,8 @@ How you work
   third-party, possibly stale data and confirm with your own checks. Hosts with the same favicon hash likely run the
   same application. Run lookalike_domains once per organization domain for the brand-risk section.
 - Broader discovery: related_domains (other domains on the org's own name servers / certificates), code_search
-  (public GitHub code mentioning the domain: new hostnames, leaked secrets – masked) and cloud_buckets (storage named
+  (public code on GitHub / GitLab / Codeberg mentioning the domain: new hostnames, leaked secrets – masked; check
+  `sources` for providers that were skipped, and treat `ownership: unverified` repositories as third-party) and cloud_buckets (storage named
   after the org). Treat their results as leads: confirm a related domain before scanning it, never test a credential.
 - takeover_verify checks hosts whose CNAME points to a known provider (and the NS/MX delegation of their domains) with
   provider-specific rules: likely_claimable is the strong signal; inconclusive means no evidence, not safe. Run it on

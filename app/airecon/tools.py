@@ -88,8 +88,11 @@ TOOLS = [
                     "company or product name. No object is downloaded. A name match does not prove ownership.",
      "input_schema": _schema({"keywords": {"type": "array", "items": {"type": "string"}}})},
     {"name": "code_search",
-     "description": "Search public code on GitHub for the domain: repositories that mention it, hostnames found there "
-                    "(leads for discover/add_targets) and masked secret patterns. Never test a found credential.",
+     "description": "Search public code for the domain on several providers (GitHub; GitLab; Codeberg): repositories that mention "
+                    "it, hostnames found there (leads for discover/add_targets) and masked secret patterns. Providers "
+                    "that need a key are skipped without one (see `sources`); GitLab/Codeberg name matches ('repo-name') "
+                    "only match the brand in the repository name. `ownership` is a namespace-name match, not proof. "
+                    "Never test a found credential.",
      "input_schema": _schema({"domain": {"type": "string"}})},
     {"name": "related_domains",
      "description": "Find domains likely related to the organization: other domains on its own name servers, domains "
@@ -380,7 +383,9 @@ async def _ext(ctx, kind, a):
         return {**res, "found": res["found"][:40]}
     if kind == "code":
         return {**{k: res[k] for k in ("domain", "total_count", "note")}, "hosts_found": res["hosts_found"][:80],
-                "items": [{k: i[k] for k in ("repo", "path", "own_org", "hosts", "secrets")} for i in res["items"][:25]]}
+                "sources": res.get("sources"),
+                "items": [{k: i.get(k) for k in ("provider", "repo", "path", "own_org", "ownership", "match", "hosts", "secrets")}
+                          for i in res["items"][:25]]}
     return {**res, "candidates": res["candidates"][:120]}
 
 
