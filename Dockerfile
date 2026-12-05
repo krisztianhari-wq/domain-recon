@@ -9,7 +9,9 @@ RUN useradd --system --uid 10008 --home /app --shell /usr/sbin/nologin recon \
     && mkdir -p /data && chown recon:recon /data && chmod 700 /data
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt && pip uninstall -y pip setuptools wheel 2>/dev/null || true
+# a `|| true` CSAK a takarításra vonatkozik: a sikertelen pip install buildhibát ad (2026-12-05: átmeneti PyPI-hiba
+# miatt uvicorn nélküli image került élesbe)
+RUN pip install --no-cache-dir -r requirements.txt && (pip uninstall -y pip setuptools wheel 2>/dev/null || true)
 COPY app ./app
 RUN chmod -R a-w /app
 USER recon

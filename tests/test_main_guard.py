@@ -34,6 +34,9 @@ class GuardTest(unittest.TestCase):
         with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as f:
             df = f.read()
         self.assertIn("RECON_SERVER_MODE=1", df)
+        # a pip install hibája nem nyelhető el (csak a takarítás `|| true`-ja megengedett, zárójelben)
+        pip = next(l for l in df.splitlines() if l.startswith("RUN pip install"))
+        self.assertNotRegex(pip, r"\|\| true\s*$")
         r = _import({"RECON_SERVER_MODE": "1"})
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("RECON_PROXY_SECRET", r.stderr)
