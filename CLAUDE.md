@@ -77,6 +77,8 @@ Domain-feltérképező: aldomének (CT + passzív források) → DNS → (aktív
   - Több IP: `engine.scan_ips` – IPv4/IPv6 felváltva, max `MAX_SCAN_IPS`=4; portonként `ip` (és több címnél `ips`); a GET-es ellenőrzés oda megy, ahol nyitott.
   - Anonimizálás: `anon.base_domain` = `psl.registrable` (beépített, minimális kétszintű utótag-lista; bővíthető).
   - Tesztek: `tests/test_scope_gate.py`, `tests/test_review_fixes.py`, `test_airecon_agent` (keret), `test_main_guard` (Docker).
+  - v0.21.2 utójavítás: `vulncheck._base_domain` is `psl.registrable`; az anonimizálás márkanév-cseréje csak önálló szóra
+    (betű/szám nem állhat mellette, kötőjel/aláhúzás/pont igen); `engine._svc_host` arra az IP-re kérdez, ahol a portscan nyitott portot talált.
 
 ## Buktatók
 - **DNS nagy válasz (v0.12.2):** a `netchecks._dns_query_sync` mostantól **EDNS0 OPT** rekordot küld (4096-os UDP buffer) és **TC-bitnél TCP-fallbackre** vált. Enélkül a >512 bájtos apex-TXT (SPF + verification tokenek együtt) csonkult → üres válasz → `spf_ok=False` ÁLNEGATÍV, miközben a DMARC (külön, rövid néven) megvolt. A Yettel-csoport 11 domainjéből 10-et érintett. Teszt: `tests/test_netchecks.py` (hamis socket, nincs hálózat).

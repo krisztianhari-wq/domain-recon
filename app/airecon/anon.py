@@ -73,8 +73,10 @@ class Anonymizer:
             return text
         for real, ph in self._dom:
             text = re.sub(re.escape(real), ph, text, flags=re.I)
+        # A márkanév csak önálló szóként cserélődik (betű/szám nem állhat mellette; kötőjel, aláhúzás, pont igen, így
+        # az `examplecorp-prod` vödörnév maszkolódik, a `databank` közepe viszont nem lesz `dataORG1` – 2026-12-05).
         for real, ph in self._brand:
-            text = re.sub(re.escape(real), ph, text, flags=re.I)
+            text = re.sub(r"(?<![a-z0-9])" + re.escape(real) + r"(?![a-z0-9])", ph, text, flags=re.I)
         return _IPV4.sub(self._ip_sub, text)
 
     # ------------------------------ befelé ------------------------------

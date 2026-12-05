@@ -891,7 +891,8 @@ class Engine:
             if p not in open_ports:
                 open_ports.append(p)
         ips = d.get("ips") or [i.get("ip") for i in (d.get("ips_info") or []) if i.get("ip")]
-        ip = ips[0] if ips else ""
+        # oda kérdezünk, ahol a portscan nyitott portot talált (több IP-s hostnál nem feltétlenül az első cím)
+        ip = next((p["ip"] for p in d.get("ports") or [] if p.get("ip")), ips[0] if ips else "")
         try:
             return await probe_services.probe_host(client, host, ip, open_ports, timeout=self.ftimeout)
         except Exception:  # noqa: BLE001

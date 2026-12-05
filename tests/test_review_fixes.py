@@ -73,5 +73,33 @@ class MultiIpScanTest(unittest.TestCase):
         self.assertEqual(by[443]["ips"], ["192.0.2.1", "2001:db8::1"])
 
 
+class FollowUpTest(unittest.TestCase):
+    def test_vulncheck_own_domain_uses_psl(self):
+        from app import vulncheck
+        self.assertEqual(vulncheck._base_domain("api.example.co.uk:8443"), "example.co.uk")
+        self.assertEqual(vulncheck._base_domain("www.example.com"), "example.com")
+
+    def test_brand_replaced_only_as_word(self):
+        a = Anonymizer(["bank.example"])
+        out = a.out("Bank Zrt, bank-prod bucket, bank_backup, databank, bankruptcy, bank2")
+        self.assertEqual(out, "ORG1 Zrt, ORG1-prod bucket, ORG1_backup, databank, bankruptcy, bank2")
+
+    def test_svc_probe_uses_ip_with_open_port(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = dbm.DB(os.path.join(d, "t.db"))
+            self.addCleanup(db.close)
+            e = eng.Engine(db, "s", "example.com", {})
+            got = []
+
+            async def probe(client, host, ip, ports, timeout=6.0):
+                got.append(ip)
+                return []
+            h = {"ips": ["192.0.2.1", "2001:db8::1"], "ports": [{"port": 4000, "ip": "2001:db8::1"}]}
+            with mock.patch.object(eng.probe_services, "probe_host", probe):
+                asyncio.run(e._svc_host(None, "h.example.com", h))
+                asyncio.run(e._svc_host(None, "h.example.com", {"ips": ["192.0.2.1"]}))
+        self.assertEqual(got, ["2001:db8::1", "192.0.2.1"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -270,9 +270,9 @@ def _mask(s: str) -> str:
 
 
 def _base_domain(host: str) -> str:
-    """Közelítő „saját domain”: a host utolsó két címkéje (példa.hu, example.com)."""
-    parts = host.split(":")[0].lower().strip(".").split(".")
-    return ".".join(parts[-2:])
+    """„Saját domain”: a host regisztrált domainje Public Suffix-alapon (example.co.uk, nem `co.uk`)."""
+    from app.psl import registrable
+    return registrable(host.split(":")[0])
 
 
 def _openapi_doc(body: str):
