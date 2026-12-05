@@ -39,6 +39,7 @@ from . import probe_services
 from . import pqscan
 from . import seocheck
 from . import takeover
+from . import edge
 from . import sources
 from . import oidccheck, pin, vulncheck
 from .ports import EXPECTED_WEB, TLS_PORTS, resolve_profile, svc
@@ -852,7 +853,7 @@ class Engine:
             if fs:
                 self.db.update_host_fields(self.id, host, {field: fs})
 
-    EXT_KINDS = ("cloud", "code", "related", "brandefense")
+    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge")
 
     async def run_ext(self, kind: str, keywords: list[str] | None = None, domain: str | None = None) -> dict | None:
         """Bővített felderítés: cloud (felhő-tárhelyek) / code (GitHub-kódkeresés) / related (kapcsolódó domainek).
@@ -868,6 +869,9 @@ class Engine:
                 res = await extdisc.code_search(base, brand)
             elif kind == "related":
                 res = await extdisc.related_domains(base, self.db.hosts(self.id))
+            elif kind == "edge":
+                # nincs új kérés: a leltár adataiból (CNAME, ASN, fejléc) – a jelöltek csak review-jelzések
+                res = edge.analyze(self.db.hosts(self.id), base)
             elif kind == "brandefense":
                 # csak az eszközlista hostjai kerülnek a leltárba; az incidensekből csak darabszám marad
                 res = await brandefense.collect(base)

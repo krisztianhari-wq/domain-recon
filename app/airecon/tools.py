@@ -14,7 +14,7 @@ import json
 import re
 
 from app import engine as _engine
-from app import orgip, takeover
+from app import edge, orgip, takeover
 from app.airecon.scope import PASSIVE, Scope, ip_class, may_portscan, normalize_target
 from app.psl import registrable
 
@@ -129,6 +129,13 @@ TOOLS = [
                     "sits on an unregistered domain) for the registrable domains of the given hosts. DNS and GET only; "
                     "nothing is claimed or registered.",
      "input_schema": _schema({"hosts": _HOSTS})},
+    {"name": "waf_cdn_origin",
+     "description": "Identify the CDN/WAF edge provider of the domain's inventory hosts (CNAME, ASN, response headers) and "
+                    "list possible origin servers from inventory data only: a non-edge host whose certificate covers the "
+                    "edge-fronted name, with the same favicon, an origin-like name or the same title. Candidates are "
+                    "review leads (scope as already decided by the scope gate): they are never added to the inventory "
+                    "or scanned by this tool. No new requests.",
+     "input_schema": _schema({"domain": {"type": "string"}})},
     {"name": "content_discovery",
      "description": "Service-aware path/content discovery on the given hosts (GET only, baseline-404 aware): probes a "
                     "targeted set of high-signal paths (health, API docs, OIDC/OAuth metadata, common admin/consoles) "
@@ -474,11 +481,20 @@ async def _takeover(ctx, a):
     return {"hosts": res, "delegation": deleg, "skipped": skipped}
 
 
+async def _edge(ctx, a):
+    n = normalize_target(a["domain"])
+    if not n or n[0] != "host":
+        return {"error": "invalid domain"}
+    await refresh_scope(ctx)          # a jelöltek `scope` mezője friss legyen; ez a hatókört nem bővíti
+    res = edge.analyze(ctx.db.hosts(ctx.scan_id), n[1])
+    return {**res, "hosts": res["hosts"][:60], "origin_candidates": res["origin_candidates"][:30]}
+
+
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
              "dns_probe": _dns_probe, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
              "cloud_buckets": lambda c, a: _ext(c, "cloud", a), "code_search": lambda c, a: _ext(c, "code", a),
              "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
-             "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco, "takeover_verify": _takeover}
+             "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco, "takeover_verify": _takeover, "waf_cdn_origin": _edge}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:

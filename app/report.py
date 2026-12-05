@@ -303,6 +303,12 @@ def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
     if r:
         out.append(("Related domains" if en else "Kapcsolódó domainek") + f" ({len(r['candidates'])}): "
                    + (", ".join(x["domain"] for x in r["candidates"][:40]) or "—"))
+    e = (ext.get("edge") or {}).get("result")
+    if e:
+        out.append("CDN/WAF" + f" ({e['edge_hosts']}): " + (", ".join(f"{k} {v}" for k, v in e["providers"].items()) or "—")
+                   + ("; ⚑ " + ("possible origin servers (review, not proof): " if en else "lehetséges eredeti szerverek (ellenőrizendő, nem bizonyíték): ")
+                      + ", ".join(f"{c['candidate']} ← {c['edge_host']} [{'+'.join(c['signals'])}]" for c in e["origin_candidates"][:15])
+                      if e["origin_candidates"] else ""))
     b = (ext.get("brandefense") or {}).get("result")
     if b:
         live = [h["host"] for h in b["hosts"] if h.get("state") != "no-dns"]

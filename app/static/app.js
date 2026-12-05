@@ -339,7 +339,7 @@ function renderExt(s) {
   $("#extcard").classList.toggle("hide", !passiveDone || s.status === "error" || (s.opts || {}).target_kind === "ip");
   const ext = s.ext || {};
   $("#ext-brandefense").classList.toggle("hide", !BD_ON);
-  ["related", "code", "cloud", "brandefense"].forEach(k => {
+  ["related", "code", "cloud", "edge", "brandefense"].forEach(k => {
     const run = (ext[k] || {}).status === "running";
     const b = $("#ext-" + k);
     b.disabled = run;
@@ -371,6 +371,15 @@ function renderExt(s) {
           ? `<span class="bdg bad">${esc(t("ext_listable"))}${f.objects_listed != null ? " · " + f.objects_listed : ""}</span>` : esc(f.state)}</td></tr>`).join("") + "</table></div>" : "")
       + `<p class="sub">${esc(cl.note)}</p>`;
   }
+  const ed = (ext.edge || {}).result;
+  if (ed) {
+    html += `<h3 class="exth">${esc(t("ext_edge"))} · ${ed.edge_hosts}</h3>`
+      + `<div class="extlist">${Object.entries(ed.providers).map(([k, v]) => `<span class="tag">${esc(k)} · ${v}</span>`).join(" ")}</div>`
+      + (ed.origin_candidates.length ? `<div class="tablewrap"><table><tr><th>⚑ ${esc(t("ext_origin"))}</th><th>${esc(t("ext_edge_host"))}</th><th>${esc(t("ext_signals"))}</th><th>${esc(t("ext_scope"))}</th></tr>`
+        + ed.origin_candidates.map(c => `<tr><td class="m">${esc(c.candidate)} <span class="muted">${esc((c.ips || []).join(", "))}</span></td><td class="m">${esc(c.edge_host)} <span class="muted">(${esc(c.provider)})</span></td>
+          <td class="m">${c.signals.map(x => `<span class="tag">${esc(x)}</span>`).join(" ")}</td><td class="m">${esc(c.scope || "—")}</td></tr>`).join("") + "</table></div>" : "")
+      + `<p class="sub">${esc(ed.note)}</p>`;
+  }
   const bd = (ext.brandefense || {}).result;
   if (bd) {
     const inc = bd.incidents || {};
@@ -384,7 +393,7 @@ function renderExt(s) {
           + `<p class="sub">${esc(t("bd_by_type"))}: ${cnt(inc.by_type)}</p><p class="sub">${esc(t("bd_by_status"))}: ${cnt(inc.by_status)}</p>`
           + `<p class="sub">${esc(t("bd_inc_note"))}</p>`);
   }
-  ["related", "code", "cloud", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
+  ["related", "code", "cloud", "edge", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
   $("#extres").innerHTML = html;
 }
 
@@ -923,7 +932,7 @@ $("#cvego").addEventListener("click", startCve);
 $("#svcgo").addEventListener("click", startSvc);
 $("#discogo").addEventListener("click", startDisco);
 $("#lkgo").addEventListener("click", startLookalike);
-["related", "code", "cloud", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
+["related", "code", "cloud", "edge", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
 $("#seogo").addEventListener("click", startSeo);
 $("#seoadd").addEventListener("click", addSeoUrl);
 $("#seourl").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addSeoUrl(); } });
