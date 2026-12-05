@@ -123,6 +123,16 @@ class HideDeleteTest(unittest.TestCase):
         row = [r for r in self.c.get("/api/ai/runs").json() if r["id"] == "ai-00000000a1"][0]
         self.assertFalse(row["hidden"])
 
+    def test_run_detail_has_severity_counts(self):
+        self._mk("ai-00000000c3")
+        main.db.create_scan("ai-00000000c3", "example.com", {})
+        main.db.upsert_host("ai-00000000c3", "gpu.example.com", {"ips": ["192.0.2.40"], "svc": [
+            {"id": "ollama-open", "severity": "critical", "cve": "CVE-2024-37032", "title_en": "Ollama API open"}]})
+        Store(main.db).event("ai-00000000c3", "finding", {"host": "gpu.example.com", "severity": "critical",
+                                                          "title": "Open Ollama", "evidence": "CVE-2024-37032"})
+        c = self.c.get("/api/ai/run/ai-00000000c3").json()["sev_counts"]
+        self.assertEqual(c["critical"], 1)
+
     def test_delete(self):
         self._mk("ai-00000000b2")
         Store(main.db).event("ai-00000000b2", "note", {"text": "x"})

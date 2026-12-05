@@ -456,8 +456,11 @@
     const alive = hosts.filter((h) => h.alive).length, scanned = hosts.filter((h) => h.scanned).length;
     setGauge("hosts", hosts.length ? scanned / hosts.length : 0, String(hosts.length), `${alive} ${t.alive} · ${scanned} ${t.scanned}`);
     const sev = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
-    hosts.forEach((h) => ["vuln", "cve", "svc"].forEach((k) => (h[k] || []).forEach((f) => { if (sev[f.severity] != null) sev[f.severity]++; })));
-    (graphData ? graphData.nodes : []).filter((n) => n.kind === "finding").forEach((n) => { if (sev[n.severity] != null) sev[n.severity]++; });
+    if (run.sev_counts) Object.keys(sev).forEach((k) => { sev[k] = run.sev_counts[k] || 0; });   // szerver: IP-szinten összevonva
+    else {
+      hosts.forEach((h) => ["vuln", "cve", "svc"].forEach((k) => (h[k] || []).forEach((f) => { if (sev[f.severity] != null) sev[f.severity]++; })));
+      (graphData ? graphData.nodes : []).filter((n) => n.kind === "finding").forEach((n) => { if (sev[n.severity] != null) sev[n.severity]++; });
+    }
     const tot = Object.values(sev).reduce((a, b) => a + b, 0);
     const bar = document.createElement("div");
     bar.className = "sevbar";

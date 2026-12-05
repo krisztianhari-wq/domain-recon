@@ -50,6 +50,20 @@ class IpGroupTest(unittest.TestCase):
         self.assertEqual(ag.run_critical(hs, events), 3)        # portál-IP + other IP + a Docker API
         self.assertEqual(ag.run_critical(hs, []), 2)
 
+    def test_severity_counts_merge_scanner_and_agent(self):
+        """A Találatok mérő: a szkenner és az ügynök ugyanarra a CVE-re tett lelete egy (az ügynök a bizonyítékban
+        idézi a CVE-t). CVE nélkül a szkenner-lelet kulcsa fajta:id, az ügynöké a cím, ezek külön számítanak."""
+        svc = {"id": "ollama-open", "severity": "critical", "cve": "CVE-2024-37032", "title_en": "Ollama API open"}
+        hs = [{"host": "gpu.example.com", "ips": ["192.0.2.40"], "svc": [svc]},
+              {"host": "api.example.com", "ips": ["192.0.2.41"],
+               "vuln": [{"id": "exposed-openapi", "severity": "high", "title_en": "Public OpenAPI spec"}]}]
+        agent = [{"host": "gpu.example.com", "severity": "critical", "title": "Ollama model server open to the internet",
+                  "evidence": "GET /api/tags lists 6 models; version 0.1.33 (CVE-2024-37032)"},
+                 {"host": "api.example.com", "severity": "high", "title": "Public OpenAPI spec"}]
+        c = ipgroup.severity_counts(hs, agent, rtools._findings)
+        self.assertEqual((c["critical"], c["high"], c["medium"]), (1, 2, 0))
+        self.assertEqual(ipgroup.severity_counts(hs, [], rtools._findings)["critical"], 1)
+
     def test_hostname_in_title_is_normalised(self):
         hs = [{"host": "a.example.com", "ips": ["192.0.2.1"]}, {"host": "b.example.com", "ips": ["192.0.2.1"]}]
         items = [{"host": "a.example.com", "severity": "critical", "title": "Admin panel open on a.example.com"},

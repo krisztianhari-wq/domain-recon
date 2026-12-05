@@ -14,3 +14,7 @@ dist/
 out/
 app/BUILD
 CLAUDE.local.md
+
+# helyi kimenetek, nem a repóba (Krisz, 2026-12-05)
+brag-output/
+docs/codex-review-*.md

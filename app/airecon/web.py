@@ -12,11 +12,13 @@ import re
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app import ipgroup
 from app.airecon import graph as rgraph
 from app.airecon.agent import ALL_TOOLS
 from app.airecon import run as rrun
 from app.airecon.scope import normalize_target
 from app.airecon.store import Store
+from app.airecon import tools as rtools
 
 MAX_RUNS = int(os.getenv("RECON_AI_MAX", "1"))
 MAX_SEEDS = 10
@@ -110,7 +112,11 @@ def make_router(db) -> APIRouter:
 
     @r.get("/run/{run_id}")
     async def run_detail(run_id: str):
-        return _run_or_404(run_id)
+        run = _run_or_404(run_id)
+        # a Találatok mérő ugyanazzal az IP-szintű összevonással számol, mint a „N critical” jelvény
+        run["sev_counts"] = ipgroup.severity_counts(
+            db.hosts(run_id), [e["payload"] for e in store.events(run_id) if e["kind"] == "finding"], rtools._findings)
+        return run
 
     @r.get("/run/{run_id}/events")
     async def run_events(run_id: str, after: int = 0):

@@ -30,7 +30,9 @@ def ip_key(host: str, idx: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
 
 
 def finding_key(f: dict, host: str = "") -> str:
-    cves = sorted({c.upper() for c in _CVE.findall(" ".join(str(f.get(k) or "") for k in ("cve", "id", "title")))})
+    # az ügynök gyakran csak a bizonyítékban (evidence) idézi a CVE-t; a szkenner-leleteknek nincs evidence mezőjük itt
+    cves = sorted({c.upper() for c in _CVE.findall(" ".join(str(f.get(k) or "")
+                                                             for k in ("cve", "id", "title", "evidence")))})
     if cves:
         return "cve:" + ",".join(cves)
     if f.get("kind") and f.get("id"):
@@ -113,3 +115,21 @@ def critical_count(hosts: list[dict], agent_findings: list[dict], findings) -> i
     """A futás „kritikus” száma: egyedi (IP-halmaz, lelet) párok a szkenner és az ügynök kritikus leleteiből."""
     items = scanner_items(hosts, findings, ("critical",)) + [f for f in agent_findings if f.get("severity") == "critical"]
     return len(pairs(items, hosts))
+
+
+def severity_counts(hosts: list[dict], agent_findings: list[dict], findings) -> dict[str, int]:
+    """A Találatok mérő: súlyosságonként az egyedi (IP-halmaz, lelet) párok a szkenner és az ügynök leleteiből;
+    egy pár a legsúlyosabb előfordulásával számít (a kritikus szám így egyezik a `critical_count`-tal)."""
+    idx = ip_index(hosts)
+    best: dict[tuple, int] = {}
+    for it in scanner_items(hosts, findings) + list(agent_findings):
+        host = it.get("host") or ""
+        sev = _SEV.get(it.get("severity"), 5)
+        k = (ip_key(host, idx), finding_key(it, host))
+        if sev < best.get(k, 5):
+            best[k] = sev
+    out = dict.fromkeys(_SEV, 0)
+    names = {v: k for k, v in _SEV.items()}
+    for sev in best.values():
+        out[names[sev]] += 1
+    return out
