@@ -169,5 +169,45 @@ class CaaDaneTest(unittest.TestCase):
         self.assertIn("caa", {i["id"] for i in m["items"]})
 
 
+class SaasTest(unittest.TestCase):
+    def go(self, recs, mx, fetch):
+        async def q(name, qt):
+            return recs.get((name, qt), [])
+        return asyncio.run(dm.saas_signals("example.org", q, mx, fetch=fetch))
+
+    def test_m365_google_okta(self):
+        tid = "11111111-2222-3333-4444-555555555555"
+        table = {"https://login.microsoftonline.com/getuserrealm.srf?login=user@example.org&json=1":
+                 (200, '{"NameSpaceType":"Federated","AuthURL":"https://sts.example.org/adfs/ls/"}'),
+                 "https://login.microsoftonline.com/example.org/v2.0/.well-known/openid-configuration":
+                 (200, '{"issuer":"https://login.microsoftonline.com/%s/v2.0"}' % tid)}
+        recs = {("example.org", "TXT"): ["MS=ms12345678", "google-site-verification=abc"],
+                ("autodiscover.example.org", "CNAME"): ["autodiscover.outlook.com"],
+                ("login.example.org", "CNAME"): ["acme.okta.com."],
+                ("sso.example.org", "CNAME"): ["acme.eu.auth0.com."]}
+        s = self.go(recs, ["0 example-org.mail.protection.outlook.com."], fetcher(table))
+        self.assertEqual(s["m365"]["tenant_id"], tid)
+        self.assertEqual(s["m365"]["federation_host"], "sts.example.org")
+        self.assertEqual(len(s["m365"]["signals"]), 5)
+        self.assertFalse(s["google"]["mx"])
+        self.assertIn("okta", s)
+        self.assertIn("auth0", s)
+        it = dm.saas_items(s)
+        self.assertEqual(set(levels(it)), {"info"})
+        self.assertTrue(any("not necessarily Workspace" in i["en"] for i in it))
+
+    def test_google_mx_and_none(self):
+        s = self.go({}, ["1 aspmx.l.google.com."], fetcher({}))
+        self.assertTrue(s["google"]["mx"])
+        self.assertNotIn("m365", s)
+        s = self.go({}, [], fetcher({}))
+        self.assertEqual(s, {})
+        self.assertIn("No Microsoft 365", dm.saas_items(s)[0]["en"])
+
+    def test_unmanaged_realm_is_not_m365(self):
+        table = {"https://login.microsoftonline.com/getuserrealm.srf?login=user@example.org&json=1": (200, '{"NameSpaceType":"Unknown"}')}
+        self.assertNotIn("m365", self.go({}, [], fetcher(table)))
+
+
 if __name__ == "__main__":
     unittest.main()

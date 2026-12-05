@@ -436,9 +436,106 @@ def dane_items(res: dict[str, list[str]], has_mx: bool, dnssec: bool | None, dom
     return out
 
 
+# ---------------- SaaS-bérlő jelek (csak tény: melyik szolgáltatás látszik) ----------------
+LOGIN_LABELS = ("login", "sso", "auth", "id", "accounts", "idp", "signin")
+_M365_MX = re.compile(r"\.mail\.protection\.outlook\.com\.?$", re.I)
+_GOOGLE_MX = re.compile(r"(^|\.)(aspmx\.l\.google\.com|googlemail\.com|smtp\.google\.com)\.?$", re.I)
+_OKTA = re.compile(r"\.(okta|oktapreview|okta-emea)\.com\.?$", re.I)
+_AUTH0 = re.compile(r"\.auth0\.com\.?$", re.I)
+_TENANT = re.compile(r"/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/", re.I)
+
+
+def saas_items(s: dict) -> list[dict]:
+    A = "saas"
+    out = []
+    m = s.get("m365")
+    if m:
+        how = ", ".join(m["signals"])
+        tail_hu = f" Névtér: {m['namespace']}." if m.get("namespace") else ""
+        tail_en = f" Namespace: {m['namespace']}." if m.get("namespace") else ""
+        tid = m.get("tenant_id")
+        out.append(_it(A, "info", f"Microsoft 365 / Entra látszik ({how}).{tail_hu}" + (f" Tenant-azonosító: {tid}." if tid else ""),
+                       f"Microsoft 365 / Entra is visible ({how}).{tail_en}" + (f" Tenant ID: {tid}." if tid else "")))
+    g = s.get("google")
+    if g:
+        how = ", ".join(g["signals"])
+        if g.get("mx"):
+            out.append(_it(A, "info", f"Google Workspace látszik ({how}).", f"Google Workspace is visible ({how})."))
+        else:
+            out.append(_it(A, "info", f"Google-szolgáltatás tulajdonjog-igazolása ({how}); ez nem feltétlenül Workspace (Search Console is használja).",
+                           f"Google service ownership verification ({how}); not necessarily Workspace (Search Console uses it too)."))
+    for key, name in (("okta", "Okta"), ("auth0", "Auth0")):
+        o = s.get(key)
+        if o:
+            how = ", ".join(o["signals"])
+            out.append(_it(A, "info", f"{name} látszik ({how}).", f"{name} is visible ({how})."))
+    if not out:
+        out.append(_it(A, "info", "Nem látszik Microsoft 365, Google Workspace, Okta vagy Auth0 jel a nyilvános DNS-ben / metaadatban.",
+                       "No Microsoft 365, Google Workspace, Okta or Auth0 signal in public DNS / metadata."))
+    return out
+
+
+async def saas_signals(domain: str, q, mx: list[str], txt: list[str] | None = None, fetch=None) -> dict:
+    """DNS (MX, TXT, autodiscover/login CNAME) + legfeljebb két nyilvános, hitelesítés nélküli Microsoft-GET (csak ha DNS-jel van).
+    q(name, type) → rekordlista."""
+    import json
+    mxh = [m.split()[-1] for m in (mx or []) if m.split()]
+    txt = txt if txt is not None else await q(domain, "TXT")
+    names = ["autodiscover", *LOGIN_LABELS]
+    cn = dict(zip(names, await asyncio.gather(*(q(f"{n}.{domain}", "CNAME") for n in names))))
+    oktaver = await q(f"_oktaverification.{domain}", "TXT")
+    out: dict = {}
+    sig = []
+    if any(_M365_MX.search(h) for h in mxh):
+        sig.append("MX: *.mail.protection.outlook.com")
+    if any(re.search(r"autodiscover\.outlook\.com\.?$", c, re.I) for c in cn["autodiscover"]):
+        sig.append("autodiscover CNAME")
+    if any(t.startswith("MS=ms") for t in txt):
+        sig.append("TXT MS=…")
+    if sig:
+        out["m365"] = {"signals": sig}
+    # a Microsoft-végpontok akkor is megkérdezhetők, ha a levelezés nem Microsoftnál van (Entra külön is lehet): egy realm-GET
+    f = fetch
+    try:
+        if f is None:
+            f = _default_fetch
+        st, body, _ = await f(f"https://login.microsoftonline.com/getuserrealm.srf?login=user@{domain}&json=1")
+        if st == 200:
+            j = json.loads(body)
+            ns = j.get("NameSpaceType")
+            if ns in ("Managed", "Federated"):
+                m = out.setdefault("m365", {"signals": []})
+                m["signals"].append("getuserrealm: " + ns)
+                m["namespace"] = ns
+                if ns == "Federated" and j.get("AuthURL"):
+                    m["federation_host"] = re.sub(r"^https?://([^/]+).*$", r"\1", str(j["AuthURL"]))[:100]
+                st2, b2, _ = await f(f"https://login.microsoftonline.com/{domain}/v2.0/.well-known/openid-configuration")
+                if st2 == 200:
+                    mt = _TENANT.search(b2)
+                    if mt:
+                        m["tenant_id"] = mt.group(1).lower()
+                        m["signals"].append("OpenID configuration")
+    except Exception:  # noqa: BLE001
+        pass
+    gs = []
+    if any(_GOOGLE_MX.search(h) for h in mxh):
+        gs.append("MX: Google")
+    if any(t.startswith("google-site-verification=") for t in txt):
+        gs.append("TXT google-site-verification")
+    if gs:
+        out["google"] = {"signals": gs, "mx": any(x.startswith("MX") for x in gs)}
+    for key, rx, txtsig in (("okta", _OKTA, bool(oktaver)), ("auth0", _AUTH0, False)):
+        sg = [f"{n}.{domain} CNAME → {c.rstrip('.')}" for n, cs in cn.items() for c in cs if rx.search(c)][:3]
+        if txtsig:
+            sg.append("TXT _oktaverification")
+        if sg:
+            out[key] = {"signals": sg}
+    return out
+
+
 # ---------------- összefogás ----------------
 async def analyze(domain: str, q, *, mx: list[str] | None = None, caa: list[str] | None = None, fetch=None,
-                  rdap_fetch=None, dnssec: bool | None = None, issuer: str | None = None, **_) -> dict:
+                  rdap_fetch=None, dnssec: bool | None = None, issuer: str | None = None, saas_fetch=None, **_) -> dict:
     items: list[dict] = []
     out: dict = {"v": 1}
     try:
@@ -468,6 +565,13 @@ async def analyze(domain: str, q, *, mx: list[str] | None = None, caa: list[str]
         res = dict(await asyncio.gather(*(tl(h) for h in hosts))) if hosts else {}
         items += dane_items(res, bool(hosts), dnssec, domain)
         out["dane"] = {h: r for h, r in res.items()}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if q is not None:
+            sg = await saas_signals(domain, q, mx or [], fetch=saas_fetch)
+            items += saas_items(sg)
+            out["saas"] = sg
     except Exception:  # noqa: BLE001
         pass
     out["items"] = items
