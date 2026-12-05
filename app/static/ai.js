@@ -354,6 +354,7 @@
         <div class="r1"><span class="seeds">${esc((r.seeds || []).join(", "))}</span>${state(r.status)}${act}</div>
         <div class="bar"><i style="width:${(frac * 100).toFixed(1)}%"></i></div>
         <div class="meta"><span>${esc(when(r.started))}</span><span>${usd(r.spent_usd)} / ${usd(r.budget_usd)}</span></div>
+        ${r.hosts ? `<div class="meta"><span>${r.hosts} ${esc(t.hosts_n)}</span><span>${r.alive} ${esc(t.alive)} · ${r.scanned} ${esc(t.scanned)}</span></div>` : ""}
         ${r.started_by ? `<div class="meta"><span>${esc(t.started_by)}: ${esc(r.started_by)}</span></div>` : ""}
         ${crit ? `<div>${crit}</div>` : ""}</a>`;
     }).join("");

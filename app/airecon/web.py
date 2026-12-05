@@ -107,9 +107,14 @@ def make_router(db) -> APIRouter:
     @r.get("/runs")
     async def runs():
         live = set(_live())
+
+        def counts(run_id):
+            hs = db.hosts(run_id)
+            return {"hosts": len(hs), "alive": sum(1 for h in hs if h.get("alive")),
+                    "scanned": sum(1 for h in hs if h.get("scanned"))}
         return [{k: x.get(k) for k in ("id", "seeds", "status", "model", "budget_usd", "spent_usd", "critical",
                                        "started", "finished", "opts")} | {"live": x["id"] in live, "hidden": bool(x.get("hidden"))}
-                for x in store.recent_runs()]
+                | counts(x["id"]) for x in store.recent_runs()]
 
     @r.get("/run/{run_id}")
     async def run_detail(run_id: str):
