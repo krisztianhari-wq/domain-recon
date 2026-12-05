@@ -690,6 +690,25 @@ function renderMailPosture(p) {
   box.classList.toggle("hide", !html);
 }
 
+// Domain-metaadatok (security.txt, RDAP, CAA/DANE, SaaS): ugyanaz a területenkénti összecsukható lista; régi scannél nincs adat
+const META_AREAS = ["sectxt", "registration", "caa", "dane", "saas"];
+function renderMetaPosture(p) {
+  const items = (p.meta && p.meta.items) || [], box = $("#metapost");
+  const rank = {ok: 0, info: 1, warn: 2, bad: 3};
+  const mark = {ok: "✓", warn: "⚠", bad: "✗", info: "ℹ"};
+  const lbl = {ok: t("mp_ok"), info: "info", warn: t("mp_warn"), bad: t("mp_bad")};
+  const html = META_AREAS.map(a => {
+    const its = items.filter(i => i.id === a);
+    if (!its.length) return "";
+    const w = its.reduce((x, i) => rank[i.level] > rank[x] ? i.level : x, "ok");
+    const open = w === "warn" || w === "bad" ? " open" : "";
+    return `<details class="mp-area"${open}><summary>${t("pm_" + a)} <span class="mp-chip ${w}">${mark[w]} ${lbl[w]}</span></summary><ul>` +
+      its.map(i => `<li class="${i.level}">${mark[i.level]} ${esc(LANG === "en" ? i.en : i.hu)}</li>`).join("") + `</ul></details>`;
+  }).join("");
+  box.innerHTML = html ? `<h3>${t("pm_title")}</h3>` + html : "";
+  box.classList.toggle("hide", !html);
+}
+
 function renderPosture(s) {
   const p = s.posture;
   if (!p) { $("#posture").classList.add("hide"); return; }
@@ -705,6 +724,7 @@ function renderPosture(s) {
   ].join("");
   $("#postgrid").innerHTML = cells;
   renderMailPosture(p);
+  renderMetaPosture(p);
   const wc = s.wildcard || [];
   const note = $("#wildcardnote");
   const dg = (p.delegation || []).map(d => `${d.kind.toUpperCase()} ${d.target} (${d.status.replace(/_/g, " ")})`).join("; ");

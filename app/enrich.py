@@ -12,7 +12,7 @@ import random
 import re
 import string
 
-from . import mailposture
+from . import domainmeta, mailposture
 from . import netchecks as nc
 
 # ---------------- ASN / ország (Team Cymru, DNS-en) ----------------
@@ -134,6 +134,11 @@ async def domain_posture(domain: str) -> dict:
         out["mail"] = await mailposture.analyze(
             domain, qq, mx=mx, spf_recs=spf, dmarc_recs=dm, sts_recs=sts, tlsrpt_recs=tlsrpt, dkim_keys=found,
             dkim_tried=len(DKIM_SELECTORS), ds=ds, dnskey=dnskey, crypto=out)
+    except Exception:  # noqa: BLE001
+        pass
+    # domain-szintű metaadatok (security.txt, RDAP, CAA/DANE, SaaS-jelek) – külön kulcs: posture["meta"]; hibánál kimarad
+    try:
+        out["meta"] = await domainmeta.analyze(domain, q, mx=mx, caa=caa, dnssec=out.get("dnssec"))
     except Exception:  # noqa: BLE001
         pass
     # egyszerű értékelés a UI-hoz

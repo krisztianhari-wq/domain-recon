@@ -274,6 +274,7 @@ def build_json(scan: dict, hosts: list[dict]) -> dict:
         },
         "dns_posture": scan.get("posture"),
         "dns_posture_assessment": [{"area": a, "level": lv, "text": tx} for a, lv, tx in _mail_lines(scan.get("posture") or {}, "en")],
+        "domain_meta_assessment": [{"area": a, "level": lv, "text": tx} for a, lv, tx in _meta_lines(scan.get("posture") or {}, "en")],
         "wildcard_ips": scan.get("wildcard") or [],
         "seo": scan.get("seo"),
         **({"ai_recon": scan["ai"]} if scan.get("ai") else {}),
@@ -613,6 +614,16 @@ def _mail_lines(p: dict, lang: str = "hu") -> list[tuple[str, str, str]]:
     return out
 
 
+_META_LBL = {"sectxt": "security.txt", "registration": "RDAP", "caa": "CAA", "dane": "DANE/TLSA", "saas": "SaaS"}
+
+
+def _meta_lines(p: dict, lang: str = "hu") -> list[tuple[str, str, str]]:
+    """(terület, szint, szöveg) – security.txt, regisztráció, CAA/DANE, SaaS-jelek (`posture["meta"]`; régi scanre üres)."""
+    from . import domainmeta
+    return [(_META_LBL[a], i["level"], i["en"] if lang == "en" else i["hu"])
+            for a, v in domainmeta.view(p).items() for i in v["items"]]
+
+
 def _tk_txt(t: dict, lang: str = "hu") -> str:
     """A takeover-állapot szövege (status mezővel az új, ahol nincs, a régi confirmed/suspected)."""
     st = t.get("status")
@@ -815,6 +826,11 @@ def build_markdown(scan: dict, hosts: list[dict]) -> str:
         L.append("")
         L.append("### E-mail és DNS: tartalmi értékelés")
         L += [f"- {_LVL_MARK[lv]} **{a}:** {tx}" for a, lv, tx in ml]
+    mt = _meta_lines(p, "hu")
+    if mt:
+        L.append("")
+        L.append("### Domain-regisztráció, security.txt, CAA/DANE, SaaS-jelek")
+        L += [f"- {_LVL_MARK[lv]} **{a}:** {tx}" for a, lv, tx in mt]
     ext_l = _ext_lines(scan, "hu")
     if ext_l:
         L.append("")
@@ -1227,6 +1243,11 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
             posture += (f'<h3>{"E-mail and DNS: policy assessment" if lang == "en" else "E-mail és DNS: tartalmi értékelés"}</h3>'
                         '<ul class="mailpost">' + "".join(
                             f'<li class="lv-{lv}"><b>{_LVL_MARK[lv]} {E(a)}</b> {E(tx)}</li>' for a, lv, tx in ml) + '</ul>')
+        mt = _meta_lines(p, lang)
+        if mt:
+            posture += (f'<h3>{"Domain registration, security.txt, CAA/DANE, SaaS signals" if lang == "en" else "Domain-regisztráció, security.txt, CAA/DANE, SaaS-jelek"}</h3>'
+                        '<ul class="mailpost">' + "".join(
+                            f'<li class="lv-{lv}"><b>{_LVL_MARK[lv]} {E(a)}</b> {E(tx)}</li>' for a, lv, tx in mt) + '</ul>')
         ext_l = _ext_lines(scan, lang)
         if ext_l:
             posture += (f'<h2>{"Extended discovery" if lang == "en" else "Bővített felderítés"}</h2><ul class="post">'
@@ -1417,6 +1438,12 @@ def build_pdf(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "ful
             story.append(Paragraph(E("E-mail and DNS: policy assessment" if lang == "en" else "E-mail és DNS: tartalmi értékelés"), S["h2"]))
             tag = {"ok": "OK", "warn": "WARN" if lang == "en" else "FIGY", "bad": "ERR" if lang == "en" else "HIBA", "info": "INFO"}
             for a, lv, tx in ml:
+                story.append(Paragraph(f"<b>{E(a)}</b> [{tag[lv]}] {E(tx)}", S["n"]))
+        mt = _meta_lines(p, lang)
+        if mt:
+            story.append(Paragraph(E("Domain registration, security.txt, CAA/DANE, SaaS signals" if lang == "en" else "Domain-regisztráció, security.txt, CAA/DANE, SaaS-jelek"), S["h2"]))
+            tag = {"ok": "OK", "warn": "WARN" if lang == "en" else "FIGY", "bad": "ERR" if lang == "en" else "HIBA", "info": "INFO"}
+            for a, lv, tx in mt:
                 story.append(Paragraph(f"<b>{E(a)}</b> [{tag[lv]}] {E(tx)}", S["n"]))
         if scan.get("wildcard"):
             story.append(Paragraph(f'<b>{t["wildcard"]}:</b> {E(", ".join(scan["wildcard"]))}', S["n"]))

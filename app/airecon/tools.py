@@ -98,6 +98,14 @@ TOOLS = [
                     "proof), MTA-STS policy file (mode, mx coverage, max_age), TLS-RPT addresses and DNSSEC chain "
                     "consistency (DS without DNSKEY etc.). DNS plus one policy-file GET; sends no mail.",
      "input_schema": _schema({"domain": {"type": "string"}})},
+    {"name": "domain_meta",
+     "description": "Public, key-less domain metadata, facts only (no vulnerability claims): security.txt validity on the apex and "
+                    "www (RFC 9116: Contact, Expires, Policy/Encryption, PGP signature, HTTPS), domain registration from RDAP "
+                    "(expiry, registrar, status codes, name servers; some ccTLDs have no RDAP), CAA semantics (who may issue, "
+                    "iodef, whether the CA actually serving the site is allowed), DANE/TLSA on the MX hosts and SaaS tenant "
+                    "signals (Microsoft 365/Entra, Google Workspace, Okta/Auth0). A few DNS queries and GETs; complements "
+                    "dns_email_posture.",
+     "input_schema": _schema({"domain": {"type": "string"}})},
     {"name": "cloud_buckets",
      "description": "Check public cloud storage names derived from the organization (AWS S3, Google Cloud Storage, Azure Blob): "
                     "exists / private / publicly listable. The seed domain's name is always used; add other names such as the "
@@ -465,6 +473,21 @@ async def _email_posture(ctx, a):
     return posture_view(n[1], p)
 
 
+async def _domain_meta(ctx, a):
+    n = normalize_target(a["domain"])
+    if not n or n[0] != "host":
+        return {"error": "invalid domain"}
+    if registrable(n[1]) not in ctx.scope.roots:
+        return {"error": "domain is not under a seed domain's registered domain (scope)"}
+    from .. import domainmeta
+    m = await domainmeta.run(n[1])
+    if not m or not m.get("items"):
+        return {"error": "domain metadata analysis failed"}
+    items = [{"area": i["id"], "level": i["level"], "finding": i["en"]} for i in m["items"]]
+    return {"domain": n[1], "findings": items, **{k: m[k] for k in ("security_txt", "registration", "caa", "dane", "saas") if k in m},
+            "note": "Facts from public metadata only; SaaS signals say which service is visible, not that anything is vulnerable."}
+
+
 async def _lookalike(ctx, a):
     n = normalize_target(a["domain"])
     if not n or n[0] != "host":
@@ -793,7 +816,7 @@ async def _api(ctx, a):
 
 
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
-             "dns_probe": _dns_probe, "dns_email_posture": _email_posture, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
+             "dns_probe": _dns_probe, "dns_email_posture": _email_posture, "domain_meta": _domain_meta, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
              "cloud_buckets": lambda c, a: _ext(c, "cloud", a), "code_search": lambda c, a: _ext(c, "code", a),
              "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
              "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco,

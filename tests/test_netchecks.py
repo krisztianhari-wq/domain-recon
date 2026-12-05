@@ -130,5 +130,30 @@ class DNSTest(unittest.TestCase):
                 nc._dns_query_sync("example.com", "TXT", "1.1.1.1", 2.0)
 
 
+class RecordTypesTest(unittest.TestCase):
+    """CAA (flag + tag + érték) és TLSA (usage, selector, matching type, hex) kézzel épített válaszból."""
+
+    def _resp(self, name, qtype, rdata):
+        header = struct.pack(">HHHHHH", 0x1234, 0x8000, 1, 1, 0, 0)
+        q = _qname(name) + struct.pack(">HH", qtype, 1)
+        return header + q + b"\xc0\x0c" + struct.pack(">HHIH", qtype, 1, 300, len(rdata)) + rdata
+
+    def _query(self, name, qtype_name, qtype, rdata):
+        FakeSock.udp_payload = self._resp(name, qtype, rdata)
+        with mock.patch.object(nc.random, "randint", lambda a, b: 0x1234), \
+                mock.patch.object(nc.socket, "socket", FakeSock):
+            return nc._dns_query_sync(name, qtype_name, "1.1.1.1", 1.0)
+
+    def test_caa(self):
+        rd = b"\x00" + bytes([5]) + b"issue" + b"letsencrypt.org"
+        self.assertEqual(self._query("example.org", "CAA", 257, rd), (0, ["issue letsencrypt.org"]))
+
+    def test_tlsa(self):
+        digest = bytes(range(32))
+        rd = bytes([3, 1, 1]) + digest
+        self.assertEqual(self._query("_25._tcp.mx.example.org", "TLSA", 52, rd), (0, ["3 1 1 " + digest.hex()]))
+        self.assertEqual(nc.QTYPES["TLSA"], 52)
+
+
 if __name__ == "__main__":
     unittest.main()
