@@ -42,8 +42,10 @@ from . import takeover
 from . import edge
 from . import apiinv
 from . import supply
+from . import dnsactive, udpscan
 from . import sources
 from . import oidccheck, pin, vulncheck
+from .psl import registrable
 from .ports import EXPECTED_WEB, TLS_PORTS, resolve_profile, svc
 
 UA = "domain-recon/0.2 (+sadrobot; attack-surface mapping)"
@@ -911,7 +913,48 @@ class Engine:
             if fs:
                 self.db.update_host_fields(self.id, host, {field: fs})
 
-    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge", "api", "supply")
+    def _optin(self) -> None:
+        """Az aktív DNS- és UDP-próbák jogilag érzékenyek: csak kifejezett opt-in (`dns_udp_probes`) mellett futnak."""
+        if not self.opts.get("dns_udp_probes"):
+            raise PermissionError("opt-in required: enable dns_udp_probes (written authorization needed)")
+
+    def _probe_hosts(self, hosts: list[str] | None) -> list[dict]:
+        """A próbákra jogosult leltár-hostok: klasszikus vizsgálatban az egész leltár, AI Reconban a hívó által átadott
+        (ACTIVE hatókörű) lista. CDN / nagy felhő IP-re nem megy próba."""
+        from .airecon.scope import ip_class
+        only = set(hosts) if hosts is not None else None
+        out = []
+        for h in self.db.hosts(self.id):
+            if only is not None and h["host"] not in only:
+                continue
+            ips = [ip for ip in h.get("ips") or [] if scannable(ip, self.allow_private) and ip_class(ip, h) is None]
+            if ips:
+                out.append({**h, "ips": ips})
+        return out
+
+    async def dns_active(self, domains: list[str] | None = None, hosts: list[str] | None = None) -> dict:
+        """Aktív DNS-ellenőrzések (`app/dnsactive.py`): AXFR, DNSSEC-tagadás típusa, nyílt rekurzió. Opt-in nélkül nem fut.
+        domains: jogosult regisztrált domainek (alap: a vizsgálat domainjei); hosts: a hatókörben lévő hostnevek."""
+        self._optin()
+        if domains is None:
+            base = self.target_hosts if self.target_kind == "hostlist" else [] if self.target_kind == "ip" else [self.domain]
+            domains = sorted({registrable(d) for d in base if d})
+        inv = self._probe_hosts(hosts)
+        extra = [(h["host"], ip) for h in inv if any(p.get("port") == 53 for p in h.get("ports") or []) for ip in h["ips"]]
+        return await dnsactive.collect(domains[:10], {h["host"] for h in inv}, extra[:20],
+                                       ip_ok=lambda ip: scannable(ip, self.allow_private))
+
+    async def udp_probe(self, hosts: list[str] | None = None) -> dict:
+        """UDP-próbák (`app/udpscan.py`): IKEv2 (+ poszt-kvantum állapot), DNS, NTP. Opt-in nélkül nem fut."""
+        self._optin()
+        cap = int(os.getenv("RECON_UDP_MAX_IPS", str(udpscan.MAX_IPS)))
+        tg: dict[str, list[str]] = {}
+        for h in self._probe_hosts(hosts):
+            for ip in h["ips"]:
+                tg.setdefault(ip, []).append(h["host"])
+        return await udpscan.collect(dict(list(tg.items())[:cap]))
+
+    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge", "api", "supply", "dnsactive", "udp")
 
     async def run_ext(self, kind: str, keywords: list[str] | None = None, domain: str | None = None) -> dict | None:
         """Bővített felderítés: cloud (felhő-tárhelyek) / code (GitHub-kódkeresés) / related (kapcsolódó domainek).
@@ -935,6 +978,10 @@ class Engine:
             elif kind == "supply":
                 res = await self.supply_chain()
                 res["hosts"] = res["hosts"][:80]
+            elif kind == "dnsactive":
+                res = await self.dns_active()
+            elif kind == "udp":
+                res = await self.udp_probe()
             elif kind == "brandefense":
                 # csak az eszközlista hostjai kerülnek a leltárba; az incidensekből csak darabszám marad
                 res = await brandefense.collect(base)
@@ -1206,9 +1253,9 @@ def start_subdomains(db, scan_id: str) -> Engine:
     return eng
 
 
-def start_ext(db, scan_id: str, kind: str, keywords: list[str] | None = None) -> Engine:
+def start_ext(db, scan_id: str, kind: str, keywords: list[str] | None = None, optin: bool = False) -> Engine:
     s = db.get_scan(scan_id)
-    eng = Engine(db, scan_id, s["domain"], s.get("opts") or {})
+    eng = Engine(db, scan_id, s["domain"], {**(s.get("opts") or {}), **({"dns_udp_probes": True} if optin else {})})
     asyncio.create_task(eng.run_ext(kind, keywords))
     return eng
 
