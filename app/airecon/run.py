@@ -165,7 +165,8 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
                 model: str = DEFAULT_MODEL, effort: str = "medium", max_depth: int = DEFAULT_MAX_DEPTH,
                 allow_full: bool = False, anon: bool | None = None, client=None, log=None,
                 run_id: str | None = None, registry: dict | None = None,
-                started_by: str | None = None, baseline: bool | None = None) -> tuple[str, dict]:
+                started_by: str | None = None, baseline: bool | None = None,
+                auto_time: bool = False) -> tuple[str, dict]:
     norm = [n for n in (normalize_target(s) for s in seeds) if n]
     if not norm:
         raise ValueError("no valid seed (domain or IP)")
@@ -180,7 +181,7 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
     db.create_scan(run_id, (domains or ips)[0], opts, started_by=started_by)
     store = Store(db)
     store.create_run(run_id, run_id, [v for _, v in norm], model, budget_usd,
-                     {"minutes": minutes, "effort": effort, "max_depth": max_depth, "allow_full": allow_full,
+                     {"minutes": minutes, "auto_minutes": auto_time, "effort": effort, "max_depth": max_depth, "allow_full": allow_full,
                       "anon": use_anon}, AUTH_TEXT, started_by=started_by)
     ctx = ToolContext(db, run_id, Scope([v for _, v in norm], max_depth), {"allow_full": allow_full})
     if client is None:
@@ -188,7 +189,7 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
         _load_key_file()
         client = anthropic.AsyncAnthropic()
     agent = Agent(ctx, store, run_id, client, model=model, budget_usd=budget_usd, minutes=minutes,
-                  effort=effort, log=log, anon=Anonymizer([v for _, v in norm], enabled=use_anon))
+                  effort=effort, log=log, auto_time=auto_time, anon=Anonymizer([v for _, v in norm], enabled=use_anon))
     if registry is not None:
         registry[run_id] = agent               # a webes Stop ezen át kér leállást
     try:

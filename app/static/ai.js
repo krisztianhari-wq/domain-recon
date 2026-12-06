@@ -22,7 +22,7 @@
                     "claude-sonnet-5-5": "Kb. fele ár, a legtöbb felderítéshez elég. Több kategóriában utasíthat el, és gyengébben köthet össze tényeket." },
       launch: "Indító konzol", launch_sub: "mission parameters",
       seeds: "Célpontok", seeds_hint: "Domain vagy nyilvános IP, szóközzel / vesszővel elválasztva (max. 10).",
-      budget: "Keret", minutes: "Időkeret", depth: "Bővítési mélység",
+      budget: "Keret", minutes: "Időkeret", auto: "Auto", auto_t: "auto: a leltár méretéhez igazodik (30–90 perc)", depth: "Bővítési mélység",
       depth_hint: "Hány lépésre távolodhat el a megadott céloktól.",
       privacy: "Adatvédelem", anon: "Anonimizálás az LLM felé", anon_hint: "A szervezet domainje és IP-címei helyőrzőt kapnak.",
       authz: "Kijelentem, hogy írásos engedélyem van a célpontok és a hozzájuk tartozó infrastruktúra vizsgálatára.",
@@ -72,7 +72,7 @@
                     "claude-sonnet-5-5": "About half the price, enough for most recon. Refuses in more categories and may connect facts less deeply." },
       launch: "Launch console", launch_sub: "mission parameters",
       seeds: "Targets", seeds_hint: "Domains or public IPs, separated by spaces / commas (max 10).",
-      budget: "Budget", minutes: "Time limit", depth: "Expansion depth",
+      budget: "Budget", minutes: "Time limit", auto: "Auto", auto_t: "auto: follows the inventory size (30–90 min)", depth: "Expansion depth",
       depth_hint: "How many steps it may move away from the targets.",
       privacy: "Privacy", anon: "Anonymize towards the LLM", anon_hint: "The organization's domains and IPs are replaced by placeholders.",
       authz: "I confirm I have written authorization to assess these targets and the infrastructure related to them.",
@@ -186,7 +186,9 @@
   }
   function updateSliders() {
     $("#budget_v").textContent = usd($("#budget").value);
-    $("#minutes_v").textContent = `${$("#minutes").value} ${T().min}`;
+    const m = Number($("#minutes").value);
+    $("#minutes_v").textContent = m ? `${m} ${T().min}` : T().auto;
+    $("#minutes_v").title = m ? "" : T().auto_t;
     canGo();
   }
   function canGo() {
@@ -232,7 +234,7 @@
       $("#go").disabled = true;
       try {
         const r = await api("/api/ai/run", { method: "POST", body: JSON.stringify({
-          seeds: $("#seeds").value, budget: Number($("#budget").value), minutes: Number($("#minutes").value),
+          seeds: $("#seeds").value, budget: Number($("#budget").value), minutes: Number($("#minutes").value) || "auto",
           max_depth: depth, anon: $("#anon").checked, model, authorized: $("#authorized").checked }) });
         location.hash = r.id;
       } catch (e) {
@@ -458,7 +460,7 @@
     const bf = (run.spent_usd || 0) / (run.budget_usd || 1);
     setGauge("budget", bf, usd(run.spent_usd), `${t.of} ${usd(run.budget_usd)}`, bf > .9 ? "bad" : bf > .75 ? "warn" : "");
     const end = run.finished || Date.now() / 1000, el = end - run.started, lim = (o.minutes || 1) * 60;
-    setGauge("time", el / lim, mmss(el), `${t.of} ${o.minutes} ${t.min}`, el / lim > .85 ? "warn" : "");
+    setGauge("time", el / lim, mmss(el), `${t.of} ${o.minutes} ${t.min}${o.auto_minutes ? " (" + t.auto + ")" : ""}`, el / lim > .85 ? "warn" : "");
     const hosts = (scan && scan.hosts) || [];
     const alive = hosts.filter((h) => h.alive).length, scanned = hosts.filter((h) => h.scanned).length;
     setGauge("hosts", hosts.length ? scanned / hosts.length : 0, String(hosts.length), `${alive} ${t.alive} · ${scanned} ${t.scanned}`);

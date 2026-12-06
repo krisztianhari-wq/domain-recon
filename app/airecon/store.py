@@ -43,7 +43,7 @@ CREATE INDEX IF NOT EXISTS ai_events_run ON ai_events(run_id, id);
 """
 
 _RUN_FIELDS = {"status", "spent_usd", "tokens", "critical", "finished", "summary", "error", "snapshot", "diff", "prev_run",
-               "hidden", "coverage"}
+               "hidden", "coverage", "opts"}
 _JSON_FIELDS = ("tokens", "snapshot", "diff", "coverage")
 _ADDED_COLS = {"snapshot": "TEXT", "diff": "TEXT", "prev_run": "TEXT", "hidden": "INTEGER DEFAULT 0", "started_by": "TEXT",
                "coverage": "TEXT"}   # régi adatbázis pótlása
@@ -72,7 +72,7 @@ class Store:
         bad = set(fields) - _RUN_FIELDS
         if bad:
             raise ValueError(f"unknown ai_runs fields: {bad}")
-        for k in _JSON_FIELDS:
+        for k in (*_JSON_FIELDS, "opts"):
             if k in fields:
                 fields[k] = json.dumps(fields[k])
         cols = ", ".join(f"{k}=?" for k in fields)

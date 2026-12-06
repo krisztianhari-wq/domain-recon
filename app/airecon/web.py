@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from app import ipgroup
 from app.airecon import coverage as rcov
 from app.airecon import graph as rgraph
-from app.airecon.agent import ALL_TOOLS
+from app.airecon.agent import ALL_TOOLS, AUTO_MIN
 from app.airecon import run as rrun
 from app.airecon.scope import normalize_target
 from app.airecon.store import Store
@@ -78,7 +78,10 @@ def make_router(db) -> APIRouter:
             raise HTTPException(400, "give at least one domain or public IP")
         try:
             budget = min(max(float(body.get("budget", 10)), LIMITS["budget"][0]), LIMITS["budget"][1])
-            minutes = min(max(float(body.get("minutes", 120)), LIMITS["minutes"][0]), LIMITS["minutes"][1])
+            raw_min = body.get("minutes", "auto")
+            auto_time = raw_min in ("auto", 0, "0", None)       # alapból a leltár méretéhez igazodik
+            minutes = AUTO_MIN if auto_time else \
+                min(max(float(raw_min), LIMITS["minutes"][0]), LIMITS["minutes"][1])
             depth = int(min(max(int(body.get("max_depth", 3)), LIMITS["max_depth"][0]), LIMITS["max_depth"][1]))
         except (TypeError, ValueError):
             raise HTTPException(400, "invalid number")
@@ -93,7 +96,7 @@ def make_router(db) -> APIRouter:
         async def go():
             try:
                 await rrun.start(db, seeds, budget_usd=budget, minutes=minutes, max_depth=depth, anon=anon, model=model,
-                                 run_id=run_id, registry=agents, started_by=started_by)
+                                 auto_time=auto_time, run_id=run_id, registry=agents, started_by=started_by)
             except asyncio.CancelledError:
                 pass                              # a start() „canceled”-re állította
             except Exception:  # noqa: BLE001     – az ügynök a hibát a futás rekordjába írja

@@ -54,6 +54,18 @@ RESERVE_FRAC = float(os.getenv("RECON_AI_RESERVE", "0.25"))
 SWEEP_BATCH = 8            # induló köteg (host); a mért sebességből igazodik
 SWEEP_MAX_BATCH = 25
 SWEEP_CALL_CAP = 240       # egy söprés-hívás határideje (s) – jóval a 6 perces eszközkorlát alatt
+# Automatikus időkeret (2026-12-06): a leltár méretéhez igazodik. Indulás AUTO_MIN perccel; amint a felderítés után ismert
+# az élő hostok száma, a határidő AUTO_BASE + AUTO_PER_HOST × élő perc lesz, [AUTO_MIN, AUTO_MAX] közé vágva
+# (pl. 10 host → 30, 100 → 35, 255 → ~58, 500+ → 90 perc). A pénzkeret továbbra is kemény felső korlát.
+AUTO_MIN = float(os.getenv("RECON_AI_AUTO_MIN", "30"))
+AUTO_MAX = float(os.getenv("RECON_AI_AUTO_MAX", "90"))
+AUTO_BASE, AUTO_PER_HOST = 20.0, 0.15
+
+
+def auto_minutes(alive: int) -> float:
+    """Az élő hostok számához illő időkeret (perc), 5 percre kerekítve, [AUTO_MIN, AUTO_MAX] között."""
+    m = AUTO_BASE + AUTO_PER_HOST * max(0, alive)
+    return float(min(AUTO_MAX, max(AUTO_MIN, round(m / 5) * 5)))
 SWEEP_MARGIN = 30          # a söprés ennyi másodperccel az időkeret vége előtt megáll
 SWEEP_MIN_SECONDS = 60     # ennél kevesebb időnél nem indul söprés
 SWEEP_FINISH_MAX = 300     # a `finish` / a záró söprés felső ideje (s)
@@ -307,7 +319,8 @@ class Budget:
 
     def __init__(self, usd: float, minutes: float, parent: "Budget | None" = None):
         self.usd = float(usd)
-        self.deadline = time.time() + minutes * 60
+        self.t0 = time.time()
+        self.deadline = self.t0 + minutes * 60
         self.minutes = float(minutes)
         self.spent = 0.0
         self.tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
@@ -361,11 +374,17 @@ class Budget:
     def minutes_left(self) -> float:
         return max(0.0, (self.deadline - time.time()) / 60)
 
+    def set_minutes(self, minutes: float) -> None:
+        """Az időkeret átállítása a futás indulásától számítva (automatikus időkeret)."""
+        self.minutes = float(minutes)
+        self.deadline = self.t0 + self.minutes * 60
+
 
 class Agent:
     def __init__(self, ctx: rtools.ToolContext, store: Store, run_id: str, client, *, model: str = DEFAULT_MODEL,
                  budget_usd: float = 10.0, minutes: float = 120, effort: str = "medium", log=None,
-                 anon: Anonymizer | None = None, name: str = "main", parent: "Agent | None" = None):
+                 anon: Anonymizer | None = None, name: str = "main", parent: "Agent | None" = None,
+                 auto_time: bool = False):
         self.ctx, self.store, self.run_id, self.client = ctx, store, run_id, client
         self.anon = anon or (parent.anon if parent else Anonymizer([], enabled=False))
         self.model, self.effort = model, effort
@@ -373,6 +392,7 @@ class Agent:
         self.root = parent.root if parent else self
         self.tools = WORKER_TOOLS if parent else ALL_TOOLS
         self.budget = Budget(budget_usd, minutes, parent=parent.budget if parent else None)
+        self.auto_time = auto_time and not parent
         base_log = log or (parent.log if parent else (lambda line: None))
         self.log = base_log if not parent else (lambda line: base_log(f"[{name}] {line}"))
         if not parent:                    # a tervező közös állapota az alagensekhez
@@ -797,6 +817,23 @@ class Agent:
         root.stall = root.stall + 1 if sig == root.last_sig else 0
         root.last_sig = sig
 
+    def _size_time(self) -> bool:
+        """Automatikus időkeretnél (egyszer) a leltár élő hostjaihoz igazítja a határidőt, és a futás opcióiba írja,
+        hogy a felület az érvényes keretet mutassa. -> történt-e átállítás."""
+        if not self.auto_time:
+            return False
+        self.auto_time = False
+        alive = sum(1 for h in self.ctx.db.hosts(self.ctx.scan_id) if h.get("alive"))
+        new = auto_minutes(alive)
+        old = self.budget.minutes
+        self.budget.set_minutes(new)
+        run = self.store.get_run(self.run_id) or {}
+        opts = dict(run.get("opts") or {})
+        opts.update(minutes=new, auto_minutes=True, auto_alive=alive)
+        self.store.update_run(self.run_id, opts=opts)
+        self.log(f"auto time limit: {alive} alive hosts -> {new:.0f} min (was {old:.0f})")
+        return True
+
     # ----------------------------- determinisztikus alapkör -----------------------------
     async def _baseline(self) -> str:
         """Az LLM-től független alapkör a seedekre (Codex 4/12): CT-felderítés, (ha kevés a találat) dns_probe, DNS/e-mail
@@ -833,6 +870,8 @@ class Agent:
                 r = await tool("dns_probe", domains=seed_hosts[:5], from_host="")
                 lines.append(f"dns_probe (few hosts found): {sum(x.get('added', 0) for x in (r or {}).get('results', []) if isinstance(x, dict))} new hosts")
         lap("discovery")
+        if self._size_time():
+            cap = BASELINE_TIME_FRAC * self.budget.minutes * 60      # a left() a módosított értéket látja
         # 2) DNS / e-mail posture: a teljes enrich.domain_posture (tartalmi értékeléssel); a seedek regisztrált domainjei, majd a
         #    leltárból a hatókörön belüli további regisztrált domainek (legfeljebb BASELINE_POSTURE_EXTRA)
         extra: list[str] = []
@@ -1035,6 +1074,8 @@ class Agent:
         try:
             if baseline:
                 kickoff += await self._baseline()
+            else:
+                self._size_time()
             messages: list = [{"role": "user", "content": self.anon.out(kickoff) + "\n\n" + self._status()}]
             status, reason = await self._loop(messages)
             await self._final_sweep(reason)

@@ -163,6 +163,21 @@ class BoardTest(unittest.TestCase):
 SEEDS = ("example.com", "www.example.com", "api.example.com", "cdn.example.com", "shop.example.com")
 
 
+class AutoTimeTest(unittest.TestCase):
+    def test_formula(self):
+        self.assertEqual(ag.auto_minutes(0), ag.AUTO_MIN)
+        self.assertEqual(ag.auto_minutes(100), 35)
+        self.assertEqual(ag.auto_minutes(255), 60)
+        self.assertEqual(ag.auto_minutes(10000), ag.AUTO_MAX)
+
+    def test_budget_set_minutes_counts_from_start(self):
+        b = ag.Budget(1, 30)
+        b.t0 -= 600                                  # 10 perce indult
+        b.set_minutes(60)
+        self.assertAlmostEqual(b.minutes_left(), 50, delta=0.1)
+        self.assertEqual(b.minutes, 60)
+
+
 class SweepTest(unittest.TestCase):
     """Keret-tartalék, söprés, duplikáció-szűrés és haszon-alapú leállás az Agent-en át (álkliens, álkezelők)."""
 
@@ -246,6 +261,21 @@ class SweepTest(unittest.TestCase):
         self.assertTrue(tr[0].get("is_error"))
         self.assertEqual(res["status"], "done")
         self.assertEqual(res["reason"], "agent finished")                   # a második finish elfogadott
+
+    def test_auto_time_follows_inventory(self):
+        # automatikus időkeret: a leltár élő hostjaiból számolt határidő a futás opcióiba is bekerül
+        run_id, res = self.go([resp([use(1, "finish", reason="done")]), resp([use(2, "finish", reason="done")]),
+                               resp([text("S")], stop="end_turn")], minutes=ag.AUTO_MIN, auto_time=True)
+        o = Store(self.db).get_run(run_id)["opts"]
+        self.assertTrue(o["auto_minutes"])
+        self.assertEqual(o["auto_alive"], len(SEEDS))
+        self.assertEqual(o["minutes"], ag.auto_minutes(len(SEEDS)))
+
+    def test_manual_time_is_kept(self):
+        run_id, _ = self.go([resp([use(1, "finish", reason="done")]), resp([use(2, "finish", reason="done")]),
+                             resp([text("S")], stop="end_turn")], minutes=45)
+        o = Store(self.db).get_run(run_id)["opts"]
+        self.assertEqual((o["minutes"], o["auto_minutes"]), (45, False))
 
     def test_sweep_respects_ladder_and_scope(self):
         # a passzív (lookalike) és a csak közös IP-s host nem kerül a söprésbe

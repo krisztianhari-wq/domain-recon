@@ -78,6 +78,20 @@ class WebTest(unittest.TestCase):
         self.assertEqual([m["id"] for m in self.c.get("/api/ai/status").json()["models"]],
                          ["claude-opus-5-5", "claude-sonnet-5-5"])
 
+    def test_time_limit_auto_by_default(self):
+        got = []
+
+        async def fake_start(db, seeds, **kw):
+            got.append(kw)
+            return kw["run_id"], {}
+        body = {k: v for k, v in OK_BODY.items() if k != "minutes"}
+        with mock.patch.object(rrun, "key_available", lambda: True), mock.patch.object(rrun, "start", fake_start):
+            for extra in ({}, {"minutes": "auto"}, {"minutes": 0}, {"minutes": 45}):
+                self.assertEqual(self.c.post("/api/ai/run", json={**body, **extra}).status_code, 200)
+                asyncio.run(asyncio.sleep(0.05))
+        self.assertEqual([(g["auto_time"], g["minutes"]) for g in got],
+                         [(True, 30.0), (True, 30.0), (True, 30.0), (False, 45.0)])
+
     def test_unknown_run_404(self):
         for path in ("/api/ai/run/ai-0000000000", "/api/ai/run/x/events", "/api/ai/run/../graph"):
             self.assertIn(self.c.get(path).status_code, (404, 405))
