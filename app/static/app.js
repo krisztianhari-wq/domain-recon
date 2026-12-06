@@ -339,7 +339,7 @@ function renderExt(s) {
   $("#extcard").classList.toggle("hide", !passiveDone || s.status === "error" || (s.opts || {}).target_kind === "ip");
   const ext = s.ext || {};
   $("#ext-brandefense").classList.toggle("hide", !BD_ON);
-  ["related", "code", "cloud", "edge", "api", "brandefense"].forEach(k => {
+  ["related", "code", "cloud", "edge", "api", "supply", "brandefense"].forEach(k => {
     const run = (ext[k] || {}).status === "running";
     const b = $("#ext-" + k);
     b.disabled = run;
@@ -383,6 +383,19 @@ function renderExt(s) {
           <td class="m">${(r.auth_signals || []).map(esc).join("<br>") || "—"}${r.unauth_write_ops ? ` <span class="bdg bad">${r.unauth_write_ops}</span>` : ""}</td></tr>`).join("") + "</table></div>" : "")
       + `<p class="sub">${esc(ap.note)}</p>`;
   }
+  const sc = (ext.supply || {}).result;
+  if (sc) {
+    const sri = sc.sri || {}, sw = sri.with || 0, st = sw + (sri.without || 0);
+    html += `<h3 class="exth">${esc(t("ext_supply"))} · ${sc.analyzed} / ${sc.checked}</h3>`
+      + `<p class="sub">${esc(t("ext_supply_sum", sc.third_parties_n, st ? Math.round(100 * sw / st) + "%" : "—", sc.libs.length, sc.lib_cves))}</p>`
+      + (sc.unowned.length ? `<div class="tablewrap"><table><tr><th>⚑ ${esc(t("ext_supply_unowned"))}</th><th>${esc(t("ext_supply_state"))}</th><th>${esc(t("ext_supply_by"))}</th></tr>`
+        + sc.unowned.map(u => `<tr><td class="m">${esc(u.host)}</td><td class="m"><span class="bdg bad">${esc(u.state)}</span> ${esc(u.evidence || "")}</td>
+          <td class="m">${(u.referenced_by || []).map(esc).join("<br>")} <span class="muted">${(u.refs || []).map(esc).join(", ")}</span></td></tr>`).join("") + "</table></div>"
+        : `<p class="sub">${esc(t("ext_supply_none"))}</p>`)
+      + `<div class="extlist">${sc.third_parties.slice(0, 40).map(x => `<span class="tag" title="${esc((x.hosts || []).join(", "))}">${esc(x.name || x.reg)}${x.category ? " · " + esc(x.category) : ""} · ${x.hosts_n}</span>`).join(" ")}</div>`
+      + (sc.libs.length ? `<div class="extlist">${sc.libs.map(x => `<span class="tag">${esc(x.name)} ${esc(x.version)} · ${x.hosts_n}</span>`).join(" ")}</div>` : "")
+      + `<p class="sub">${esc(sc.note)}</p>`;
+  }
   const ed = (ext.edge || {}).result;
   if (ed) {
     html += `<h3 class="exth">${esc(t("ext_edge"))} · ${ed.edge_hosts}</h3>`
@@ -405,7 +418,7 @@ function renderExt(s) {
           + `<p class="sub">${esc(t("bd_by_type"))}: ${cnt(inc.by_type)}</p><p class="sub">${esc(t("bd_by_status"))}: ${cnt(inc.by_status)}</p>`
           + `<p class="sub">${esc(t("bd_inc_note"))}</p>`);
   }
-  ["related", "code", "cloud", "edge", "api", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
+  ["related", "code", "cloud", "edge", "api", "supply", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
   $("#extres").innerHTML = html;
 }
 
@@ -580,8 +593,9 @@ function renderActive(s) {
 // Egy sima nyitott port (pl. 22/SSH, 25/SMTP) önmagában NEM tesz egy hostot kitetté.
 function hasSvc(h) { return !!(h.svc && h.svc.length); }
 function svcNotable(h) { return !!(h.svc && h.svc.some(x => ["critical", "high"].includes(x.severity))); }
+function supplyNotable(h) { return !!(((h.supply || {}).findings || []).some(x => ["critical", "high"].includes(x.severity))); }
 function discoNotable(h) { return !!(h.disco && h.disco.some(x => ["critical", "high", "medium"].includes(x.severity))); }
-function isExposed(h) { return !!((h.exposed_flags && h.exposed_flags.length) || (h.vuln && h.vuln.length) || (h.cve && h.cve.length) || svcNotable(h) || discoNotable(h)); }
+function isExposed(h) { return !!((h.exposed_flags && h.exposed_flags.length) || (h.vuln && h.vuln.length) || (h.cve && h.cve.length) || svcNotable(h) || discoNotable(h) || supplyNotable(h)); }
 function tkLabel(tk) {
   if (!tk.status) return tk.confirmed ? t("confirmed") : t("suspected");
   return tk.status.replace(/_/g, " ");
@@ -789,6 +803,7 @@ function badges(h) {
   (h.vuln || []).forEach(v => { b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}</span>`; });
   (h.svc || []).forEach(v => { const c = cvex(v); const vs = v.version ? " " + esc(v.version) : ""; b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.product)}${vs}${c}</span>`; });
   (h.disco || []).filter(v => v.severity !== "info").forEach(v => { b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(fl(v, "title"))}</span>`; });
+  ((h.supply || {}).findings || []).filter(v => v.severity !== "info" && v.severity !== "low").forEach(v => { b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(fl(v, "title"))}</span>`; });
   if (h.wildcard) b += `<span class="bdg" data-tip="${esc(explainRec("wildcard"))}">${t("wild")}</span>`;
   (h.exposed_flags || []).forEach(f => { b += `<span class="bdg warn" data-tip="${esc(explainRec("exposed"))}">${esc(f)}</span>`; });
   return b;
@@ -1043,7 +1058,7 @@ $("#cvego").addEventListener("click", startCve);
 $("#svcgo").addEventListener("click", startSvc);
 $("#discogo").addEventListener("click", startDisco);
 $("#lkgo").addEventListener("click", startLookalike);
-["related", "code", "cloud", "edge", "api", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
+["related", "code", "cloud", "edge", "api", "supply", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
 $("#seogo").addEventListener("click", startSeo);
 $("#seoadd").addEventListener("click", addSeoUrl);
 $("#seourl").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addSeoUrl(); } });

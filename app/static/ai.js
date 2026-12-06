@@ -44,7 +44,7 @@
       late_report: "Riport készítése az eddigi adatokból", late_note: "A futás megszakadt, mielőtt megírta volna a riportot. Az addig gyűjtött adatokból egy hívással elkészíthető (kb. 0,3–1 USD).",
       not_rescanned: "Most nem lett újraszkennelve (nincs mihez hasonlítani)",
       cov: "Lefedettség", cov_none: "Nincs hiányzó ellenőrzés.", cov_gaps: "Rések",
-      cov_c: { resolve: "feloldás", portscan: "portscan", fingerprint: "ujjlenyomat", cve: "CVE", exposed_tools: "kitett eszköz", content_discovery: "tartalom", tls_pq: "TLS/PQ", posture: "posture" },
+      cov_c: { resolve: "feloldás", portscan: "portscan", fingerprint: "ujjlenyomat", cve: "CVE", exposed_tools: "kitett eszköz", content_discovery: "tartalom", supply_chain: "ellátási lánc", tls_pq: "TLS/PQ", posture: "posture" },
       cov_s: { done: "kész", error: "hiba", skipped_rule: "szabály miatt kihagyva", skipped_budget: "keret miatt kihagyva", n_a: "nem értelmezett", pending: "függőben", not_run: "nem futott" },
       diff: "Változás az előző futáshoz", diff_none: "Nincs változás az előző futáshoz képest.",
       new_hosts: "Új hostok", gone_hosts: "Eltűnt hostok", changed: "Változott",
@@ -94,7 +94,7 @@
       late_report: "Write the report from the data collected", late_note: "The run was interrupted before it wrote its report. One call can write it from the data collected so far (about $0.3–1).",
       not_rescanned: "Not re-scanned this time (nothing to compare)",
       cov: "Coverage", cov_none: "No missing checks.", cov_gaps: "Gaps",
-      cov_c: { resolve: "resolve", portscan: "port scan", fingerprint: "fingerprint", cve: "CVE", exposed_tools: "exposed tools", content_discovery: "content", tls_pq: "TLS/PQ", posture: "posture" },
+      cov_c: { resolve: "resolve", portscan: "port scan", fingerprint: "fingerprint", cve: "CVE", exposed_tools: "exposed tools", content_discovery: "content", supply_chain: "supply chain", tls_pq: "TLS/PQ", posture: "posture" },
       cov_s: { done: "done", error: "error", skipped_rule: "skipped (rule)", skipped_budget: "skipped (budget)", n_a: "n/a", pending: "pending", not_run: "not run" },
       diff: "Changes since the previous run", diff_none: "Nothing changed since the previous run.",
       new_hosts: "New hosts", gone_hosts: "Gone hosts", changed: "Changed",
@@ -632,7 +632,7 @@
   const TOOLS = {
     discover_subdomains: ["disc", "⌖"], dns_probe: ["disc", "⌁"], add_targets: ["disc", "+"], org_ip_lookup: ["disc", "⌗"],
     related_domains: ["intel", "⇄"], code_search: ["intel", "‹›"], cloud_buckets: ["intel", "☁"], lookalike_domains: ["intel", "≈"],
-    port_scan: ["scan", "◎"], cve_check: ["check", "⚠"], exposed_tools: ["check", "◈"], content_discovery: ["check", "⌕"], dns_posture: ["check", "✉"],
+    port_scan: ["scan", "◎"], cve_check: ["check", "⚠"], exposed_tools: ["check", "◈"], content_discovery: ["check", "⌕"], supply_chain_map: ["check", "⛓"], dns_posture: ["check", "✉"],
     coverage_matrix: ["info", "▦"], scope_decision: ["info", "⚖"], tls_posture: ["info", "🔒"],
     inventory: ["info", "☰"], host_details: ["info", "ⓘ"],
   };

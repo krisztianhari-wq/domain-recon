@@ -275,5 +275,83 @@ class CollectTest(unittest.TestCase):
         self.assertNotIn("late.example.org", per["www.example.com"]["ext_hosts"])
 
 
+class IntegrationTest(unittest.TestCase):
+    """Motor (ext + host-rekord), AI-eszköz, kapu, pontozás, lefedettség, riport, XLSX – hálózat nélkül."""
+
+    def env(self):
+        from tests.test_airecon import _Env
+        env = _Env()
+        env.db.upsert_host("s1", "www.example.com", {"alive": True, "ips": ["192.0.2.10"], "ports": [{"port": 443}], "resolve": "ok"})
+        return env
+
+    def patched(self):
+        from app import engine as eng
+
+        @contextlib.asynccontextmanager
+        async def pinned(*a, **k):
+            yield FakeClient(ROUTES)
+        dns = DNS(nx=["gone.example.org", "widget.gone.example.org", "cdn.polyfill.io"], ns_nx=["example.org"])
+        return [mock.patch.object(eng.pin, "pinned_client", pinned), mock.patch.object(supply.nc, "dns_query", dns),
+                mock.patch("app.domainmeta.rdap", rdap_of({})), mock.patch.object(cvescan, "combine", lambda m, p: [])]
+
+    def test_tool_ext_scoring_gate_report(self):
+        from app import report, xlsx
+        from app.airecon import coverage as cov, harness, tools as tl
+        env = self.env()
+        ps = self.patched()
+        try:
+            for p in ps:
+                p.start()
+            r = run(tl.run_tool(env.ctx, "supply_chain_map", {"intent": "t", "goal_id": 0, "hosts": ["www.example.com", "nope.example.com"]}))
+            self.assertEqual(r["analyzed"], 1)
+            self.assertEqual(r["skipped"][0]["target"], "nope.example.com")
+            self.assertIn("gone.example.org", {u["host"] for u in r["unowned"]})
+            h = env.ctx.host("www.example.com")
+            self.assertEqual(h["supply"]["status"], "ok")
+            # a lefedettségi mátrix saját oszlopa
+            self.assertEqual(cov.cell(h, "supply_chain", {}, {})[0], "done")
+            self.assertEqual(cov.cell({"host": "x.example.com", "alive": True, "ips": ["192.0.2.2"]}, "supply_chain", {}, {})[0], "pending")
+            # a leletek az ügynök felé, a gazdátlan script-domain pontszáma magas
+            fs = tl._findings(h)
+            un = next(f for f in fs if f["id"] == "supply-unregistered-domain")
+            other = next(f for f in fs if f["id"] == "supply-no-sri")
+            self.assertGreater(harness.finding_score(un, h), harness.finding_score({**un, "id": "x-high"}, h))
+            self.assertGreater(harness.finding_score(un, h), harness.finding_score(other, h))
+            # a harmadik fél domain innentől csak passzív
+            ok, sk = run(tl._gate(env.ctx, ["cdn.polyfill.io", "www.example.com"], "cve_check", {}))
+            self.assertEqual(ok, ["www.example.com"])
+            self.assertIn("third-party supply-chain", sk[0]["reason"])
+            # ext + riport + XLSX
+            run(env.ctx.engine().run_ext("supply"))
+            scan = env.db.get_scan("s1")
+            self.assertEqual(scan["ext"]["supply"]["status"], "done")
+            lines = report._ext_lines(scan)
+            self.assertTrue(any(l.startswith("Ellátási lánc") for l in lines))
+            self.assertTrue(any("gone.example.org" in l and l.startswith("⚑") for l in lines))
+            self.assertTrue(any(l.startswith("Supply chain") for l in report._ext_lines(scan, "en")))
+            hosts = env.db.hosts("s1")
+            js = report.build_json(scan, hosts)
+            self.assertIn("supply_chain", js)
+            wh = next(x for x in js["hosts"] if x["host"] == "www.example.com")
+            self.assertIn("gone.example.org", {u["host"] for u in wh["supply_chain"]["unowned_references"]})
+            self.assertNotIn("ext_hosts", wh["supply_chain"])
+            self.assertEqual(report._status(next(x for x in hosts if x["host"] == "www.example.com")), "exposed")
+            md = report.build_markdown(scan, hosts)
+            self.assertIn("**Ellátási lánc:**", md)
+            self.assertIn("gone.example.org", md)
+            for lang in ("hu", "en"):
+                html = report.build_html(scan, hosts, lang)
+                self.assertIn("gone.example.org", html)
+                self.assertTrue(report.build_pdf(scan, hosts, lang).startswith(b"%PDF"))
+            import io
+            from openpyxl import load_workbook
+            wb = load_workbook(io.BytesIO(xlsx.build_bytes(scan, hosts)))
+            self.assertIn("Supply chain", wb.sheetnames)
+        finally:
+            for p in ps:
+                p.stop()
+            env.close()
+
+
 if __name__ == "__main__":
     unittest.main()
