@@ -203,7 +203,7 @@ class SweepTest(unittest.TestCase):
             return h
         for name, fields in (("port_scan", {"scanned": True, "ports": [{"port": 443}], "cve": []}),
                              ("cve_check", {"cve": []}), ("exposed_tools", {"svc": []}),
-                             ("content_discovery", {"disco": []})):
+                             ("content_discovery", {"disco": []}), ("supply_chain_map", {"supply": {}})):
             p = mock.patch.dict(tl._HANDLERS, {name: fake(name, fields)})
             p.start()
             self.addCleanup(p.stop)

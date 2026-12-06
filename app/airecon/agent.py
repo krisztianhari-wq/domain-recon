@@ -210,6 +210,12 @@ How you work
   only call add_targets for one if its ownership is plausible.
 - api_inventory merges what is known about public APIs per host (OpenAPI/GraphQL/OIDC/source map): endpoints, declared
   authentication, write operations without auth. The declaration is what the owner published; treat it as a lead.
+- supply_chain_map reads the home page of live web hosts (max 2 GETs, script files are not downloaded) and maps the
+  external scripts / stylesheets / iframes, Subresource Integrity, versioned libraries (matched to CVEs), CSP sources and
+  SaaS endpoints. Its key result is `unowned`: an external domain that does not resolve and looks registrable, expired or
+  dangling at a takeover-prone provider (whoever gets it can run code on the target; report it high). Third-party domains
+  only get DNS and RDAP: never add them with add_targets for scanning, and a missing SRI attribute or an old library
+  is a hint, not proof of compromise.
 - Good leads: subdomains, other servers in OpenAPI specs, hosts in source maps, TLS SANs, admin / dev / staging names,
   exposed tools, outdated versions, the organization's IP ranges (org_ip_lookup, then add_targets).
 - After port_scan, a host record's `pq` field holds the measured TLS quantum resilience per port (`pq` plus
@@ -699,7 +705,7 @@ class Agent:
         """A söpörhető rések: [(host, [eszköz…])], pontszám szerint csökkenően. Csak élő, nem passzív host; csak az az
         eszköz, amelyet az eszkalációs létra a hostra enged, és amelyet a söprés még nem próbált (`tried`).
         Az eszköz a mátrix `pending` celláiból jön: port_scan (portscan/fingerprint/tls_pq, a CVE-t is futtatja),
-        különben cve_check; exposed_tools; content_discovery."""
+        különben cve_check; exposed_tools; content_discovery; supply_chain_map."""
         hosts = hosts if hosts is not None else self.ctx.db.hosts(self.ctx.scan_id)
         m = self.ctx.cov.live(hosts)
         by = {h["host"]: h for h in hosts}
@@ -718,6 +724,8 @@ class Agent:
                 tools.append("exposed_tools")
             if c["content_discovery"] == cov.PENDING:
                 tools.append("content_discovery")
+            if c["supply_chain"] == cov.PENDING:
+                tools.append("supply_chain_map")
             tools = [t for t in tools if not harness.ladder_reason(t, {"profile": "service"}, h.get("scope"),
                                                                     h.get("provenance"), self.ctx.opts)
                      and not (tried and (h["host"], t) in self.root.sweep_tried)]

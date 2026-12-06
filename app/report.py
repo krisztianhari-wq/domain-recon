@@ -179,7 +179,8 @@ def _status(h: dict) -> str:
         return "takeover"
     if (h.get("exposed_flags") or h.get("vuln") or h.get("cve")
             or any(v.get("severity") in ("critical", "high") for v in (h.get("svc") or []))
-            or any(v.get("severity") in ("critical", "high", "medium") for v in (h.get("disco") or []))):
+            or any(v.get("severity") in ("critical", "high", "medium") for v in (h.get("disco") or []))
+            or any(v.get("severity") in ("critical", "high") for v in ((h.get("supply") or {}).get("findings") or []))):
         return "exposed"
     return "live" if h.get("alive") else "dead"
 
@@ -241,6 +242,8 @@ def _host_clean(h: dict) -> dict:
         out["exposed_tools"] = h["svc"]
     if h.get("disco"):
         out["content_discovery"] = h["disco"]
+    if (h.get("supply") or {}).get("status") == "ok":
+        out["supply_chain"] = _supply_clean(h["supply"])
     if h.get("takeover") and h["takeover"].get("service"):
         out["takeover"] = h["takeover"]
     if h.get("pq") and h["pq"].get("kex"):
@@ -255,6 +258,16 @@ def _host_clean(h: dict) -> dict:
     if h.get("tls_sans"):
         out["tls_sans"] = h["tls_sans"]
     return out
+
+
+def _supply_clean(sp: dict) -> dict:
+    """A host `supply` rekordja az exportba: a belső `ext_hosts` nélkül, a CSP-ből csak a célok és a gyengeségek."""
+    csp = sp.get("csp") or {}
+    return {"page": sp.get("page"), "third_parties": sp.get("third_parties") or [], "first_party_refs": sp.get("first_party"),
+            "sri": sp.get("sri"), "libraries": sp.get("libs") or [], "saas_endpoints": sp.get("saas") or [],
+            "csp": {k: csp[k] for k in ("present", "report_only", "script", "connect", "frame", "wildcards", "weak") if k in csp},
+            "unowned_references": sp.get("unowned") or [], "findings": sp.get("findings") or [],
+            "library_cves": [{k: v.get(k) for k in ("cve", "severity", "product", "kev", "epss", "cvss")} for v in sp.get("cve") or []]}
 
 
 def build_json(scan: dict, hosts: list[dict]) -> dict:
@@ -277,6 +290,8 @@ def build_json(scan: dict, hosts: list[dict]) -> dict:
         "domain_meta_assessment": [{"area": a, "level": lv, "text": tx} for a, lv, tx in _meta_lines(scan.get("posture") or {}, "en")],
         "wildcard_ips": scan.get("wildcard") or [],
         "seo": scan.get("seo"),
+        **({"supply_chain": {k: v for k, v in sc.items() if k != "hosts"}}
+           if (sc := ((scan.get("ext") or {}).get("supply") or {}).get("result")) else {}),
         **({"ai_recon": scan["ai"]} if scan.get("ai") else {}),
         "hosts": [_host_clean(h) for h in hosts],
     }
@@ -308,6 +323,24 @@ def _cvetxt(v: dict) -> str:
     return out
 
 
+def _supply_lines(sc: dict, en: bool) -> list[str]:
+    """Ellátási lánc térkép (domain-szintű összesítés) a riport szöveges soraiban."""
+    sri = sc.get("sri") or {}
+    rate = f"{round(100 * sri['rate'])}%" if sri.get("rate") is not None else "—"
+    out = [("Supply chain" if en else "Ellátási lánc") + f" ({sc['analyzed']}/{sc['checked']} " + ("hosts" if en else "host") + f", {sc['third_parties_n']} "
+           + ("third parties" if en else "harmadik fél") + f", SRI {rate} ({sri.get('with', 0)}/{sri.get('with', 0) + sri.get('without', 0)}), "
+           + f"{len(sc['libs'])} " + ("versioned libraries" if en else "verziós könyvtár") + f", {sc['lib_cves']} CVE): "
+           + ", ".join(f"{t['name'] or t['reg']} ({t['hosts_n']})" for t in sc["third_parties"][:15])]
+    if sc.get("unowned"):
+        out.append(("⚑ Unowned external references (whoever acquires the domain can run code on the target): " if en
+                    else "⚑ Gazdátlan külső hivatkozások (aki a domaint megszerzi, kódot futtathat a célon): ")
+                   + "; ".join(f"{u['host']} [{u['state']}] ← {', '.join(u.get('referenced_by', [])[:4])}" for u in sc["unowned"][:15]))
+    if sc.get("libs"):
+        out.append(("Libraries by URL version: " if en else "Könyvtárak az URL-ből: ")
+                   + ", ".join(f"{x['name']} {x['version']} ({x['hosts_n']})" for x in sc["libs"][:15]))
+    return out
+
+
 def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
     """Bővített felderítés szöveges sorai (MD/HTML/PDF közös forrás)."""
     ext = scan.get("ext") or {}
@@ -336,6 +369,9 @@ def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
                    + ("endpoints" if en else "végpont") + f", {a['write_ops_total']} " + ("write ops" if en else "írási művelet")
                    + f", {a['unauth_write_ops_total']} " + ("without auth" if en else "hitelesítés nélkül") + "): "
                    + "; ".join(f"{r['host']} [{', '.join(r['auth_signals']) or '—'}]" for r in a["hosts"][:15]))
+    sc = (ext.get("supply") or {}).get("result")
+    if sc:
+        out.extend(_supply_lines(sc, en))
     e = (ext.get("edge") or {}).get("result")
     if e:
         out.append("CDN/WAF" + f" ({e['edge_hosts']}): " + (", ".join(f"{k} {v}" for k, v in e["providers"].items()) or "—")
@@ -745,6 +781,16 @@ def _host_md(h: dict) -> str:
         for v in h["disco"]:
             ev = f" — {v['evidence']}" if v.get("evidence") else ""
             lines.append(f"- [{v.get('severity','?')}] {v.get('title','')}{ev}")
+    sp = h.get("supply") or {}
+    if sp.get("status") == "ok" and (sp.get("findings") or sp.get("third_parties")):
+        lines.append("")
+        lines.append("**Ellátási lánc:**")
+        for v in sp.get("findings") or []:
+            lines.append(f"- [{v.get('severity','?')}] {v.get('title','')} — {v.get('evidence','')}")
+        for v in (sp.get("cve") or [])[:5]:
+            lines.append(f"- [{v.get('severity','?')}] {v.get('title','')}")
+        if sp.get("third_parties"):
+            lines.append("- Harmadik felek: " + ", ".join(f"{t['name'] or t['reg']}" for t in sp["third_parties"][:12]))
     # portok
     if h.get("ports"):
         lines.append("")
@@ -1022,7 +1068,7 @@ _RT = {
    "ip":"IP","cname":"CNAME","source":"Forrás","brute":"brute","psv":"passzív","tech":"Technológia",
    "takeover":"Lehetséges takeover","confirmed":"megerősítve","suspected":"gyanús",
    "cve_ver":"Ismert CVE — verzió alapján","cve_fp":"Ismert CVE — ujjlenyomat alapján","vuln":"Kitettség / sebezhetőség",
-   "exposed_svc":"Kitett szolgáltatás","svc_tools":"Kitett eszközök (AI / low-code / monitoring)","disco_sec":"Content discovery (útfelderítés)","pq":"Kvantum-reziliencia (TLS)",
+   "exposed_svc":"Kitett szolgáltatás","svc_tools":"Kitett eszközök (AI / low-code / monitoring)","disco_sec":"Content discovery (útfelderítés)","supply_sec":"Ellátási lánc (külső erőforrások)","pq":"Kvantum-reziliencia (TLS)",
    "pq_hybrid":"kvantum-biztos (hibrid ML-KEM)","pq_classical":"klasszikus — HNDL-kockázat","pq_unknown":"nem eldönthető",
    "pq_supported":"támogatja, de nem ezt választja","pq_classical_neg":"klasszikus egyeztetve (PQ-támogatás nem eldönthető)","pq_browser":"böngésző kapja:","pq_fix":"Javítás",
    "pq_kex":"kulcscsere","pq_cert":"cert","pq_sig":"aláírás","pq_weak":"⚠ gyenge tanúsítvány (RSA <2048 / SHA-1)","pq_sum":"Kvantum-reziliencia",
@@ -1040,7 +1086,7 @@ _RT = {
    "ip":"IP","cname":"CNAME","source":"Source","brute":"brute","psv":"passive","tech":"Technology",
    "takeover":"Possible takeover","confirmed":"confirmed","suspected":"suspected",
    "cve_ver":"Known CVE — by version","cve_fp":"Known CVE — by fingerprint","vuln":"Exposure / vulnerability",
-   "exposed_svc":"Exposed service","svc_tools":"Exposed tools (AI / low-code / monitoring)","disco_sec":"Content discovery (paths)","pq":"Quantum resilience (TLS)",
+   "exposed_svc":"Exposed service","svc_tools":"Exposed tools (AI / low-code / monitoring)","disco_sec":"Content discovery (paths)","supply_sec":"Supply chain (external resources)","pq":"Quantum resilience (TLS)",
    "pq_hybrid":"quantum-safe (hybrid ML-KEM)","pq_classical":"classical — HNDL risk","pq_unknown":"inconclusive",
    "pq_supported":"supported but not selected","pq_classical_neg":"classical negotiated (PQ support undetermined)","pq_browser":"browser gets:","pq_fix":"Fix",
    "pq_kex":"key exchange","pq_cert":"cert","pq_sig":"signature","pq_weak":"⚠ weak certificate (RSA <2048 / SHA-1)","pq_sum":"Quantum resilience",
@@ -1163,6 +1209,12 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
                      f'{(" — " + E(_fl(v, lang, "evidence"))) if _fl(v, lang, "evidence") else ""}</li>' for v in h["svc"])
         out.append(f'<p><b>{t["svc_tools"]}:</b></p><ul class="find">{li}</ul>')
     _find_list(h.get("disco") or [], t["disco_sec"])
+    _sp = h.get("supply") or {}
+    if _sp.get("status") == "ok":
+        _find_list(_sp.get("findings") or [], t["supply_sec"])
+        _find_list((_sp.get("cve") or [])[:8], t["supply_sec"] + " – CVE")
+        if _sp.get("third_parties"):
+            out.append(f'<p><b>{t["supply_sec"]}:</b> ' + E(", ".join(x["name"] or x["reg"] for x in _sp["third_parties"][:14])) + "</p>")
     if h.get("exposed_flags"):
         out.append(f'<p><b>{t["exposed_svc"]}:</b> ' + E(", ".join(h["exposed_flags"])) + "</p>")
     _tl = _tls_lines(h, "en" if t is _RT["en"] else "hu")

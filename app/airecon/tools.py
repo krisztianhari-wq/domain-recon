@@ -36,6 +36,7 @@ class ToolContext:
         self.scope = scope
         self.opts = opts or {}
         self._cov: cov.Coverage | None = None
+        self.supply_third: set[str] = set()      # az ellátási lánc térképen látott harmadik fél domainek: csak passzív
 
     @property
     def cov(self) -> cov.Coverage:
@@ -171,6 +172,17 @@ TOOLS = [
                     "(source maps, spec findings). GET only; no endpoint is called. Run it on hosts that look like APIs or "
                     "gateways, or after content_discovery.",
      "input_schema": _schema({"hosts": _HOSTS})},
+    {"name": "supply_chain_map",
+     "description": "Supply-chain map of the given live web hosts: external scripts, stylesheets and iframes of the home page "
+                    "(max 2 GETs per host; script files are not downloaded), grouped by third party and known provider, "
+                    "Subresource Integrity coverage, versioned library URLs matched against the local vulnerability "
+                    "database, the CSP's script/connect/frame sources (too broad ones flagged) and SaaS endpoints "
+                    "(analytics, chat, payment, identity: facts only). Most important result: 'unowned' external "
+                    "domains (NXDOMAIN and unregistered / expired / dangling at a takeover-prone provider), because "
+                    "whoever acquires one can run code on the target. Third-party domains get DNS and RDAP lookups "
+                    "only; they are never scanned, and add_targets for them stays passive. Run it on live web hosts, "
+                    "especially the main sites and login / payment pages.",
+     "input_schema": _schema({"hosts": _HOSTS})},
     {"name": "content_discovery",
      "description": "Service-aware path/content discovery on the given hosts (GET only, baseline-404 aware): probes a "
                     "targeted set of high-signal paths (health, API docs, OIDC/OAuth metadata, common admin/consoles) "
@@ -240,6 +252,11 @@ def _vulndb_groups(fs: list[dict]) -> list[dict]:
 
 def _findings(d: dict) -> list[dict]:
     out = []
+    sp = d.get("supply") or {}
+    if sp:
+        out += _vulndb_groups([{**f, "method": "supply"} for f in sp.get("cve") or []])
+        out += [{"kind": "supply", "id": f.get("id"), "severity": f.get("severity"), "title": f.get("title_en") or f.get("title"),
+                 "cve": None} for f in sp.get("findings") or []]
     for kind in ("vuln", "cve", "svc", "disco"):
         fs = d.get(kind) or []
         if kind == "cve":
@@ -292,6 +309,10 @@ async def _gate(ctx: ToolContext, hosts: list[str], tool: str = "", args: dict |
     ok, skipped = [], []
     for h in hosts:
         d, prov = dec.get(h, (PASSIVE, []))
+        if registrable(h) in getattr(ctx, "supply_third", ()) and d != ACTIVE:
+            skipped.append({"target": h, "reason": "scope: third-party supply-chain domain (script / CSP target), passive only; "
+                                                   "DNS and RDAP are all that is checked"})
+            continue
         if d == PASSIVE:
             skipped.append({"target": h, "reason": "scope: passive_only (lookalike domain, not owned by the seeds' organisation); "
                                                    "active checks are not allowed"})
@@ -576,7 +597,8 @@ async def _add_targets(ctx, a):
 
 
 _PHASE_CHECKS = {"port_scan": ["portscan", "fingerprint", "tls_pq", "cve"], "cve_check": ["cve"],
-                 "exposed_tools": ["exposed_tools"], "content_discovery": ["content_discovery"]}
+                 "exposed_tools": ["exposed_tools"], "content_discovery": ["content_discovery"],
+                 "supply_chain_map": ["supply_chain"]}
 
 
 def _cov_phase(ctx: ToolContext, tool: str, hosts: list[str], skipped: list[dict]) -> None:
@@ -819,6 +841,20 @@ async def _edge(ctx, a):
     return {**res, "hosts": res["hosts"][:60], "origin_candidates": res["origin_candidates"][:30]}
 
 
+async def _supply(ctx, a):
+    hosts, skipped = _pick_hosts(ctx, a["hosts"])
+    hosts, gated = await _gate(ctx, hosts, "supply_chain_map", a)
+    skipped += gated
+    res = await ctx.engine().supply_chain(hosts)
+    own = {registrable(s) for s in ctx.scope.seeds} | set(ctx.scope.roots)
+    ctx.supply_third |= {t["reg"] for t in res.get("third_parties", []) if t["reg"] not in own}
+    ctx.supply_third |= {u["reg"] for u in res.get("unowned", []) if u["reg"] not in own}
+    _cov_phase(ctx, "supply_chain_map", hosts, skipped)
+    return {**res, "hosts": res["hosts"][:40], "third_parties": res["third_parties"][:30], "libs": res["libs"][:30],
+            "skipped": skipped,
+            "note": res["note"] + " Third-party domains are passive-only for the rest of this run."}
+
+
 async def _api(ctx, a):
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
     hosts, gated = await _gate(ctx, hosts)
@@ -832,7 +868,7 @@ _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_s
              "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
              "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco,
              "coverage_matrix": _coverage, "scope_decision": _scope_decision, "tls_posture": _tls_posture,
-             "takeover_verify": _takeover, "waf_cdn_origin": _edge, "api_inventory": _api}
+             "takeover_verify": _takeover, "waf_cdn_origin": _edge, "api_inventory": _api, "supply_chain_map": _supply}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:

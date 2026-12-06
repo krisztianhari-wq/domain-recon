@@ -45,7 +45,7 @@ ALIEN = {"ip": "192.0.2.99", "asn": "64500", "org": "Elsewhere"}
 
 class MatrixUnitTest(unittest.TestCase):
     def hosts(self):
-        full = _host("a", OVH, scanned=True, ports=[{"port": 443}], pq={"port": 443}, cve=[], svc=[], disco=[], resolve="ok")
+        full = _host("a", OVH, scanned=True, ports=[{"port": 443}], pq={"port": 443}, cve=[], svc=[], disco=[], supply={}, resolve="ok")
         dead = {"ips": [], "alive": False, "resolve": "nxdomain"}
         cdn = _host("c", CF, resolve="ok")
         look = _host("l", OVH, resolve="ok", scope=sc.PASSIVE)

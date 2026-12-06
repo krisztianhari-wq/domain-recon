@@ -188,6 +188,10 @@ CPE_ALIASES: dict[tuple[str, str], list[tuple[str, str]]] = {
                             ("atlassian", "jira software data center")],
     ("owncloud", "owncloud"): [("owncloud", "owncloud server"), ("owncloud", "graph api")],
     ("exim", "exim"): [("exim", "exim internet mailer")],
+    # JS-könyvtárak (supply.py): az NVD régi bejegyzései más vendor alatt vannak
+    ("getbootstrap", "bootstrap"): [("twitter", "bootstrap")],
+    ("jqueryui", "jquery_ui"): [("jquery", "jquery_ui")],
+    ("angularjs", "angular.js"): [("google", "angularjs")],
 }
 
 

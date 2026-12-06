@@ -71,6 +71,37 @@ def _build_rows(scan: dict, hosts: list[dict]) -> list[list]:
     return rows
 
 
+def _supply_sheet(wb, hosts: list[dict]) -> None:
+    """Második lap: ellátási lánc (host × harmadik fél), csak ha van `supply` adat. A gazdátlan hivatkozás sorai kiemeltek."""
+    rows = []
+    for h in sorted(hosts, key=lambda x: x.get("host") or ""):
+        sp = h.get("supply") or {}
+        if sp.get("status") != "ok":
+            continue
+        own = {u["reg"]: u["state"] for u in sp.get("unowned") or []}
+        for t in sp.get("third_parties") or []:
+            state = next((own[r] for r in own if r == t["reg"]), "")
+            rows.append([h["host"], t["reg"], t.get("name") or "", t.get("category") or "", t.get("script", 0), t.get("style", 0),
+                         t.get("iframe", 0), t.get("sri", 0), state])
+    if not rows:
+        return
+    ws = wb.create_sheet("Supply chain")
+    heads = ["Host", "Third party", "Provider", "Category", "Scripts", "Stylesheets", "Iframes", "With SRI", "Unowned state"]
+    for i, hd in enumerate(heads, 1):
+        c = ws.cell(row=1, column=i, value=hd)
+        c.fill = PatternFill("solid", fgColor=NAVY)
+        c.font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    for r, row in enumerate(rows, 2):
+        for i, v in enumerate(row, 1):
+            c = ws.cell(row=r, column=i, value=v)
+            if row[8]:
+                c.fill = PatternFill("solid", fgColor="F6D9D5")
+    for i, w in enumerate([39, 28, 26, 14, 9, 12, 9, 10, 18], 1):
+        ws.column_dimensions[chr(64 + i)].width = w
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:I{len(rows) + 1}"
+
+
 def build_bytes(scan: dict, hosts: list[dict], classification: str = "Confidential") -> bytes:
     domain = scan.get("domain") or ""
     scan_id = scan.get("id") or ""
@@ -192,6 +223,8 @@ def build_bytes(scan: dict, hosts: list[dict], classification: str = "Confidenti
         banding_rule.priority = prio
         prio += 1
         ws.conditional_formatting.add(data_range, banding_rule)
+
+    _supply_sheet(wb, hosts)
 
     # --- Nyomtatás ---
     ws.oddHeader.right.text = classification

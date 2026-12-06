@@ -15,7 +15,7 @@ import ipaddress
 from app.airecon.scope import PASSIVE, ip_class
 from app.psl import registrable
 
-CHECKS = ["resolve", "portscan", "fingerprint", "cve", "exposed_tools", "content_discovery", "tls_pq", "posture"]
+CHECKS = ["resolve", "portscan", "fingerprint", "cve", "exposed_tools", "content_discovery", "supply_chain", "tls_pq", "posture"]
 DONE, ERROR, SKIP_RULE, SKIP_BUDGET, NA, PENDING, NOT_RUN = (
     "done", "error", "skipped_rule", "skipped_budget", "n_a", "pending", "not_run")
 STATES = [DONE, ERROR, SKIP_RULE, SKIP_BUDGET, NA, PENDING, NOT_RUN]
@@ -53,8 +53,8 @@ def _derive(h: dict, check: str, domains: dict) -> tuple[str, str] | None:
         return (DONE, "") if (name in domains and (domains[name] or {}).get("posture")) or h.get("dns_posture") else None
     if not alive:
         return NA, "not alive"
-    if check in ("cve", "exposed_tools", "content_discovery"):
-        key = {"cve": "cve", "exposed_tools": "svc", "content_discovery": "disco"}[check]
+    if check in ("cve", "exposed_tools", "content_discovery", "supply_chain"):
+        key = {"cve": "cve", "exposed_tools": "svc", "content_discovery": "disco", "supply_chain": "supply"}[check]
         if key in h:
             return DONE, ""
         return (SKIP_RULE, "scope: passive_only (lookalike)") if passive else None
