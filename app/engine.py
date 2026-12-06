@@ -42,6 +42,7 @@ from . import takeover
 from . import edge
 from . import apiinv
 from . import supply
+from . import routing
 from . import sources
 from . import oidccheck, pin, vulncheck
 from .ports import EXPECTED_WEB, TLS_PORTS, resolve_profile, svc
@@ -911,7 +912,7 @@ class Engine:
             if fs:
                 self.db.update_host_fields(self.id, host, {field: fs})
 
-    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge", "api", "supply")
+    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge", "api", "supply", "routing")
 
     async def run_ext(self, kind: str, keywords: list[str] | None = None, domain: str | None = None) -> dict | None:
         """Bővített felderítés: cloud (felhő-tárhelyek) / code (GitHub-kódkeresés) / related (kapcsolódó domainek).
@@ -935,6 +936,9 @@ class Engine:
             elif kind == "supply":
                 res = await self.supply_chain()
                 res["hosts"] = res["hosts"][:80]
+            elif kind == "routing":
+                # RPKI/BGP (RIPEstat, kulcs nélkül): a leltár nyilvános IP-i; hiba esetén unknown, nem találat
+                res = await routing.analyze(self.db.hosts(self.id))
             elif kind == "brandefense":
                 # csak az eszközlista hostjai kerülnek a leltárba; az incidensekből csak darabszám marad
                 res = await brandefense.collect(base)

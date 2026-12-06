@@ -292,6 +292,7 @@ def build_json(scan: dict, hosts: list[dict]) -> dict:
         "seo": scan.get("seo"),
         **({"supply_chain": {k: v for k, v in sc.items() if k != "hosts"}}
            if (sc := ((scan.get("ext") or {}).get("supply") or {}).get("result")) else {}),
+        **({"routing": rt} if (rt := ((scan.get("ext") or {}).get("routing") or {}).get("result")) else {}),
         **({"ai_recon": scan["ai"]} if scan.get("ai") else {}),
         "hosts": [_host_clean(h) for h in hosts],
     }
@@ -341,6 +342,19 @@ def _supply_lines(sc: dict, en: bool) -> list[str]:
     return out
 
 
+def _routing_lines(rt: dict, en: bool) -> list[str]:
+    """RPKI/BGP útválasztási helyzet (prefix-szintű összesítés) a riport szöveges soraiban."""
+    c = rt.get("counts") or {}
+    out = [("RPKI / BGP routing" if en else "RPKI / BGP útválasztás")
+           + f" ({rt['ips_checked']} IP, {rt['prefixes_n']} " + ("prefixes" if en else "prefix")
+           + f"): valid {c.get('valid', 0)}, invalid {c.get('invalid', 0)}, not-found {c.get('not-found', 0)}, unknown {c.get('unknown', 0)}"
+           + (f"; {rt['ips_unknown']} " + ("IPs unresolved (source unavailable)" if en else "IP feloldatlan (a forrás nem válaszolt)") if rt.get("ips_unknown") else "")]
+    fs = rt.get("findings") or []
+    if fs:
+        out.append("⚑ " + "; ".join(f"[{f['severity']}] {f['title_en'] if en else f['title']}: {f['evidence_en'] if en else f['evidence']}" for f in fs[:15]))
+    return out
+
+
 def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
     """Bővített felderítés szöveges sorai (MD/HTML/PDF közös forrás)."""
     ext = scan.get("ext") or {}
@@ -378,6 +392,9 @@ def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
                    + ("; ⚑ " + ("possible origin servers (review, not proof): " if en else "lehetséges eredeti szerverek (ellenőrizendő, nem bizonyíték): ")
                       + ", ".join(f"{c['candidate']} ← {c['edge_host']} [{'+'.join(c['signals'])}]" for c in e["origin_candidates"][:15])
                       if e["origin_candidates"] else ""))
+    rt = (ext.get("routing") or {}).get("result")
+    if rt:
+        out.extend(_routing_lines(rt, en))
     b = (ext.get("brandefense") or {}).get("result")
     if b:
         live = [h["host"] for h in b["hosts"] if h.get("state") != "no-dns"]

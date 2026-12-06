@@ -473,6 +473,22 @@ async def _jira(client, base: str, out: list, prods: list | None = None):
                       f"Jira {vs}{suf} — fixed: {fix} (actively exploited, CISA KEV)", "fingerprint"))
 
 
+def _techfp(headers, body: str, prods: list | None) -> None:
+    """A root válasz fejléce + HTML-je → a `fingerprint.tech_detect` verziós találatai `Product`-ként (csak a vulndb-névvel
+    bíró, pontos verziójú termékek: JS-könyvtárak, Tomcat/Jetty/lighttpd/…). Hálózat nincs; a CVE-t a `combine` illeszti."""
+    if prods is None:
+        return
+    from . import fingerprint
+    try:
+        cookies = [c.split("=", 1)[0] for c in headers.get_list("set-cookie")]
+    except Exception:  # noqa: BLE001 – sima dict (teszt)
+        cookies = []
+    for x in fingerprint.tech_detect(headers, cookies, body):
+        if x["vendor"] and x["version"]:
+            _prod(prods, x["vendor"], x["product"], x["version"], method="fingerprint",
+                  source=f"{x['name']} {x['version']} (HTML/header)")
+
+
 async def fingerprint_cves(client, host: str, ports: list[int] | None = None,
                            prods: list | None = None) -> list[dict]:
     """B) Ujjlenyomat-alapú ismert CVE-k (method=fingerprint). Kíméletes, GET-only.
@@ -505,6 +521,10 @@ async def fingerprint_cves(client, host: str, ports: list[int] | None = None,
         pass
     try:
         _appliances(body, headers, out, location)   # appliance-ek, jelenlét-alapú
+    except Exception:  # noqa: BLE001
+        pass
+    try:                                     # bővített ujjlenyomat (fingerprint.tech_detect): pontos verziójú termékek a vulndb-hez
+        _techfp(headers, body, prods)
     except Exception:  # noqa: BLE001
         pass
     for probe in (_owncloud, _jira):         # célzott, kíméletes verzió-végpontok
