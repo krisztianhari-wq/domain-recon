@@ -87,7 +87,7 @@ async def _airecon(args):
         print(f"[{(_t.time() - t0) / 60:5.1f}m] {line}", flush=True)
     run_id, res = await start(db, args.seeds, budget_usd=args.budget, minutes=args.minutes, model=args.model,
                               effort=args.effort, max_depth=args.max_depth,
-                              allow_full=args.allow_full, anon=args.anon, log=log)
+                              allow_full=args.allow_full, anon=args.anon, log=log, dns_udp=args.dns_udp_probes)
     print(f"\nrun {run_id}: {res['status']} ({res['reason']}), ${res['spent_usd']:.2f}, critical: {res['critical']}\n")
     print(res["summary"])
     print(f"\n(graph: python -m app.cli airecon-show {run_id} --graph)")
@@ -145,6 +145,8 @@ def main():
     a.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
     a.add_argument("--max-depth", type=int, default=3)
     a.add_argument("--allow-full", action="store_true", help="a teljes (1-65535) portscan engedélyezése (lassú)")
+    a.add_argument("--dns-udp-probes", action="store_true",
+                   help="OPT-IN: aktív DNS (AXFR/NSEC/nyílt rekurzió) és UDP (IKEv2/NTP) próbák az active_allowed hostokon – írásos engedély kell")
     an = a.add_mutually_exclusive_group()
     an.add_argument("--anon", dest="anon", action="store_true", default=None,
                     help="anonimizálás az LLM felé (alap, kivéve a RECON_OWN_DOMAINS-ben felsorolt saját domaineket)")

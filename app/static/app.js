@@ -325,14 +325,22 @@ function renderCve(s) {
 let KT_ON = false;   // a szerveren elérhető-e a kemtrail (/api/version)
 let BD_ON = false;   // a szerveren be van-e állítva a Brandefense-csatoló (/api/version)
 
+const OPTIN_KINDS = ["dnsactive", "udp"];   // jogilag érzékeny próbák: csak a kifejezett jelölőnégyzettel indulnak
+
 async function startExt(kind) {   // bővített felderítés: related / code / cloud
   if (!current) return;
   const kws = ["cloud", "mobile"].includes(kind) ? ($("#ext-kw").value || "").split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
   try {
-    const r = await fetch(`/api/scan/${current}/ext/${kind}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({keywords: kws})});
+    const r = await fetch(`/api/scan/${current}/ext/${kind}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({keywords: kws, ...(OPTIN_KINDS.includes(kind) ? {dns_udp_probes: $("#ext-optin").checked} : {})})});
     if (!r.ok) { const e = await r.json().catch(() => ({})); alert(e.detail || t("err_start")); return; }
     startPoll();
   } catch (e) { alert(t("err_start")); }
+}
+
+function probeLog(log) {   // az elküldött próbák bizonyítéka (összecsukva)
+  if (!log || !log.length) return "";
+  return `<details><summary>${esc(t("probe_log", log.length))}</summary><div class="tablewrap"><table><tr><th>UTC</th><th>${esc(t("probe_sent"))}</th><th>${esc(t("probe_result"))}</th></tr>`
+    + log.map(l => `<tr><td class="m">${esc(l.t)}</td><td class="m">${esc(l.probe)} ${esc(l.target)}:${l.port} <span class="muted">${esc(l.sent)}</span></td><td class="m">${esc(l.result)}</td></tr>`).join("") + "</table></div></details>";
 }
 
 function renderExt(s) {
@@ -341,10 +349,10 @@ function renderExt(s) {
   const ext = s.ext || {};
   $("#ext-brandefense").classList.toggle("hide", !BD_ON);
   $("#ext-kemtrail").classList.toggle("hide", !KT_ON);
-  ["related", "code", "cloud", "edge", "api", "supply", "routing", "mobile", "kemtrail", "brandefense"].forEach(k => {
+  ["related", "code", "cloud", "edge", "api", "supply", "routing", "mobile", "kemtrail", "dnsactive", "udp", "brandefense"].forEach(k => {
     const run = (ext[k] || {}).status === "running";
     const b = $("#ext-" + k);
-    b.disabled = run;
+    b.disabled = run || (OPTIN_KINDS.includes(k) && !$("#ext-optin").checked);
     b.textContent = run ? t("ext_running") : t("ext_" + k);
   });
   let html = "";
@@ -429,6 +437,30 @@ function renderExt(s) {
   }
   const kt = (ext.kemtrail || {}).result;
   if (kt) html += `<h3 class="exth">${esc(t("ext_kemtrail"))}</h3><p class="sub">${esc(t("ext_kemtrail_sum", kt.scanned, kt.hosts_with_result))}</p><p class="sub">${esc(kt.note)}</p>`;
+  const da = (ext.dnsactive || {}).result;
+  if (da) {
+    const sev = f => `<span class="bdg ${SEVCLS[f.severity] || ""}">${esc(f.severity)}</span>`;
+    html += `<h3 class="exth">${esc(t("ext_dnsactive"))}</h3>`
+      + da.domains.map(d => `<div class="tablewrap"><table><tr><th>${esc(d.domain)} · ${esc(t("da_ns"))}</th><th>${esc(t("da_axfr"))}</th><th>${esc(t("da_denial"))}</th><th>${esc(t("da_rec"))}</th></tr>`
+        + d.nameservers.map(n => `<tr><td class="m">${esc(n.ns)} <span class="muted">${esc(n.ip)}</span></td>
+          <td class="m">${esc((n.axfr || {}).status || "")}${(n.axfr || {}).status === "allowed" ? ` · ${n.axfr.records}${n.axfr.truncated ? "+" : ""} <span class="muted">${esc((n.axfr.sample || []).join(", "))}</span>` : ""}</td>
+          <td class="m">${esc((n.denial || {}).type || "")}${(n.denial || {}).iterations !== undefined ? ` · it=${n.denial.iterations}` : ""}</td>
+          <td class="m">${(n.recursion || {}).open ? `<span class="bdg bad">${esc(t("da_open"))}</span>` : (n.recursion || {}).answered ? "RA=" + ((n.recursion || {}).ra ? 1 : 0) : "—"}</td></tr>`).join("") + "</table></div>").join("")
+      + da.resolvers.filter(r => (r.recursion || {}).open).map(r => `<p class="note warn">${esc(r.host)} (${esc(r.ip)}): ${esc(t("da_rec"))} ${esc(t("da_open"))}</p>`).join("")
+      + (da.findings || []).map(f => `<p class="sub">${sev(f)} ${esc(!L().startsWith("hu") ? f.title_en : f.title)} – ${esc(!L().startsWith("hu") ? f.evidence_en : f.evidence)}</p>`).join("")
+      + ((da.skipped || []).length ? `<p class="sub">${esc(t("da_skipped"))}: ${da.skipped.map(x => esc(x.target)).join(", ")}</p>` : "")
+      + probeLog(da.log) + `<p class="sub">${esc(da.note || "")}</p>`;
+  }
+  const up = (ext.udp || {}).result;
+  if (up) {
+    html += `<h3 class="exth">${esc(t("ext_udp"))} · ${up.answered} / ${up.probed}</h3>`
+      + (up.ips.length ? `<div class="tablewrap"><table><tr><th>${esc(t("udp_ip"))}</th><th>${esc(t("udp_ike"))}</th><th>${esc(t("udp_other"))}</th></tr>`
+        + up.ips.map(r => `<tr><td class="m">${esc(r.ip)} <span class="muted">${esc((r.hosts || []).join(", "))}</span></td>
+          <td class="m">${Object.entries(r.ike || {}).filter(([, v]) => v.answered).map(([p, v]) => `<span class="tag" title="${esc(v.why || "")}">${esc(p)} · ${esc(v.pq)}${v.dh ? " · " + esc(v.dh) : ""}</span>`).join(" ") || "—"}</td>
+          <td class="m">${[(r.dns || {}).answered ? "DNS" : "", (r.ntp || {}).answered ? "NTP" : ""].filter(Boolean).map(x => `<span class="tag">${x}</span>`).join(" ") || "—"}</td></tr>`).join("") + "</table></div>"
+        : `<p class="sub">${esc(t("udp_none"))}</p>`)
+      + probeLog(up.log) + `<p class="sub">${esc(up.note || "")}</p>`;
+  }
   const ed = (ext.edge || {}).result;
   if (ed) {
     html += `<h3 class="exth">${esc(t("ext_edge"))} · ${ed.edge_hosts}</h3>`
@@ -451,7 +483,7 @@ function renderExt(s) {
           + `<p class="sub">${esc(t("bd_by_type"))}: ${cnt(inc.by_type)}</p><p class="sub">${esc(t("bd_by_status"))}: ${cnt(inc.by_status)}</p>`
           + `<p class="sub">${esc(t("bd_inc_note"))}</p>`);
   }
-  ["related", "code", "cloud", "edge", "api", "supply", "routing", "mobile", "kemtrail", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
+  ["related", "code", "cloud", "edge", "api", "supply", "routing", "mobile", "kemtrail", "dnsactive", "udp", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
   $("#extres").innerHTML = html;
 }
 
@@ -1099,7 +1131,8 @@ $("#cvego").addEventListener("click", startCve);
 $("#svcgo").addEventListener("click", startSvc);
 $("#discogo").addEventListener("click", startDisco);
 $("#lkgo").addEventListener("click", startLookalike);
-["related", "code", "cloud", "edge", "api", "supply", "routing", "mobile", "kemtrail", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
+["related", "code", "cloud", "edge", "api", "supply", "routing", "mobile", "kemtrail", "dnsactive", "udp", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
+$("#ext-optin").addEventListener("change", () => renderExt(scan));
 $("#seogo").addEventListener("click", startSeo);
 $("#seoadd").addEventListener("click", addSeoUrl);
 $("#seourl").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addSeoUrl(); } });

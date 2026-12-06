@@ -296,6 +296,8 @@ def build_json(scan: dict, hosts: list[dict]) -> dict:
            if (sc := ((scan.get("ext") or {}).get("supply") or {}).get("result")) else {}),
         **({"routing": rt} if (rt := ((scan.get("ext") or {}).get("routing") or {}).get("result")) else {}),
         **({"mobile_apps": mb} if (mb := ((scan.get("ext") or {}).get("mobile") or {}).get("result")) else {}),
+        **{k: ex["result"] for k, key in (("dns_active", "dnsactive"), ("udp_probes", "udp"))
+           if (ex := (scan.get("ext") or {}).get(key) or {}).get("result")},
         **({"ai_recon": scan["ai"]} if scan.get("ai") else {}),
         "hosts": [_host_clean(h) for h in hosts],
     }
@@ -376,6 +378,42 @@ def _mobile_lines(mb: dict, en: bool) -> list[str]:
     return out
 
 
+def _dnsactive_lines(da: dict, en: bool) -> list[str]:
+    """Aktív DNS-ellenőrzések (opt-in): névszerverenként AXFR / DNSSEC-tagadás / rekurzió."""
+    out = []
+    for d in da.get("domains") or []:
+        parts = []
+        for n in d["nameservers"]:
+            ax, dn, rc = n.get("axfr") or {}, n.get("denial") or {}, n.get("recursion") or {}
+            parts.append(f"{n['ns']} ({n['ip']}): AXFR {ax.get('status')}" + (f" ({ax['records']})" if ax.get("status") == "allowed" else "")
+                         + f", {dn.get('type')}" + (f" it={dn['iterations']}" if "iterations" in dn else "")
+                         + (", " + ("OPEN RECURSION" if en else "NYÍLT REKURZIÓ") if rc.get("open") else ""))
+        out.append(("Active DNS checks" if en else "Aktív DNS-ellenőrzések") + f" – {d['domain']}: " + ("; ".join(parts) or "—"))
+    for r in da.get("resolvers") or []:
+        if (r.get("recursion") or {}).get("open"):
+            out.append(("Open resolver on an in-scope host: " if en else "Nyílt resolver hatókörben lévő hoston: ") + f"{r['host']} ({r['ip']})")
+    for f in da.get("findings") or []:
+        out.append(f"⚑ [{f['severity']}] {f['title_en'] if en else f['title']} – {f['evidence_en'] if en else f['evidence']}")
+    if da.get("skipped"):
+        out.append(("Skipped (not probed): " if en else "Kihagyva (nem próbáltuk): ") + "; ".join(f"{x['target']}" for x in da["skipped"][:10]))
+    out.append(("Probes logged: " if en else "Naplózott próbák: ") + str(da.get("probes", 0)) + " (JSON: dns_active.log)")
+    return out
+
+
+def _udp_lines(up: dict, en: bool) -> list[str]:
+    """UDP-próbák (opt-in): IKEv2 poszt-kvantum állapot, DNS, NTP; csak a válaszoló IP-k."""
+    out = [("UDP probes" if en else "UDP-próbák") + f" ({up.get('answered', 0)}/{up.get('probed', 0)} " + ("IPs answered" if en else "IP válaszolt") + "): "
+           + "; ".join(f"{r['ip']} " + ", ".join(
+               [f"IKE/{p} {v.get('pq')}" + (f" {v['dh']}" if v.get("dh") else "") for p, v in (r.get("ike") or {}).items() if v.get("answered")]
+               + (["DNS"] if (r.get("dns") or {}).get("answered") else []) + (["NTP"] if (r.get("ntp") or {}).get("answered") else []))
+                       for r in (up.get("ips") or [])[:20])]
+    for f in up.get("findings") or []:
+        if f["severity"] != "info":
+            out.append(f"⚑ [{f['severity']}] {f['title_en'] if en else f['title']} – {f['evidence_en'] if en else f['evidence']}")
+    out.append(("Probes logged: " if en else "Naplózott próbák: ") + str(up.get("probes", 0)) + " (JSON: udp_probes.log)")
+    return out
+
+
 def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
     """Bővített felderítés szöveges sorai (MD/HTML/PDF közös forrás)."""
     ext = scan.get("ext") or {}
@@ -414,6 +452,12 @@ def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
     if kt:
         out.append("Deep PQ (KEMtrail, external tool)" + f": {kt.get('scanned', 0)} " + ("targets" if en else "cél")
                    + f", {kt.get('hosts_with_result', 0)} " + ("hosts with results" if en else "host eredménnyel"))
+    da = (ext.get("dnsactive") or {}).get("result")
+    if da:
+        out.extend(_dnsactive_lines(da, en))
+    up = (ext.get("udp") or {}).get("result")
+    if up:
+        out.extend(_udp_lines(up, en))
     e = (ext.get("edge") or {}).get("result")
     if e:
         out.append("CDN/WAF" + f" ({e['edge_hosts']}): " + (", ".join(f"{k} {v}" for k, v in e["providers"].items()) or "—")

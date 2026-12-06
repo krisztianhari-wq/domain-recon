@@ -507,6 +507,7 @@ def _active_opts(payload: dict) -> dict:
         "scan_ports": bool(payload.get("scan_ports", True)),
         "brute": bool(payload.get("brute", False)),
         "allow_private": _want_private(payload.get("allow_private", False)),
+        "dns_udp_probes": payload.get("dns_udp_probes") is True,     # opt-in: aktív DNS + UDP próbák (alapból KI)
     }
 
 
@@ -698,7 +699,12 @@ async def api_scan_ext(scan_id: str, kind: str, payload: dict = Body(default={})
     if kind == "kemtrail" and not kemtrail.available():
         raise HTTPException(400, "A kemtrail nincs telepítve (PATH / RECON_KEMTRAIL).")
     kws = [str(k)[:40] for k in (payload.get("keywords") or [])][:4] if isinstance(payload, dict) else []
-    engine.start_ext(db, scan_id, kind, kws)
+    optin = False
+    if kind in ("dnsactive", "udp"):          # jogilag érzékeny: kifejezett opt-in kell (a vizsgálat opciója VAGY a kérésben)
+        optin = bool((s.get("opts") or {}).get("dns_udp_probes")) or (isinstance(payload, dict) and payload.get("dns_udp_probes") is True)
+        if not optin:
+            raise HTTPException(400, "Az aktív DNS- és UDP-próbákhoz kifejezett bekapcsolás kell (írásos engedély a célpontra): dns_udp_probes.")
+    engine.start_ext(db, scan_id, kind, kws, optin)
     return {"ok": True}
 
 

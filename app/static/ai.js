@@ -26,6 +26,7 @@
       depth_hint: "Hány lépésre távolodhat el a megadott céloktól.",
       privacy: "Adatvédelem", anon: "Anonimizálás az LLM felé", anon_hint: "A szervezet domainje és IP-címei helyőrzőt kapnak.",
       authz: "Kijelentem, hogy írásos engedélyem van a célpontok és a hozzájuk tartozó infrastruktúra vizsgálatára.",
+      dnsudp: "Opcionális, jogilag érzékeny: aktív DNS- (AXFR, nyílt rekurzió) és UDP-próbák (IKEv2/NTP) az ellenőrzött (active_allowed) hostokon. Csak kifejezett írásos engedéllyel.",
       go: "Indítás", est: "Tapasztalat: egy domain ~0,2–0,3 USD, 8–10 perc.",
       nokey: "A szerveren nincs beállítva Anthropic API-kulcs, ezért futás nem indítható.",
       busy: "Már fut egy AI Recon. Várd meg, vagy állítsd le.",
@@ -76,6 +77,7 @@
       depth_hint: "How many steps it may move away from the targets.",
       privacy: "Privacy", anon: "Anonymize towards the LLM", anon_hint: "The organization's domains and IPs are replaced by placeholders.",
       authz: "I confirm I have written authorization to assess these targets and the infrastructure related to them.",
+      dnsudp: "Optional, legally sensitive: active DNS (AXFR, open recursion) and UDP probes (IKEv2/NTP) on confirmed (active_allowed) hosts only. Needs explicit written authorization.",
       go: "Launch", est: "Observed: one domain ~0.2–0.3 USD, 8–10 minutes.",
       nokey: "No Anthropic API key is configured on the server, so a run cannot be started.",
       busy: "An AI Recon run is already in progress. Wait for it or stop it.",
@@ -143,7 +145,7 @@
     set("t_launch", t.launch); set("t_launch_sub", t.launch_sub); set("t_seeds", t.seeds); set("t_seeds_hint", t.seeds_hint);
     set("t_budget", t.budget); set("t_minutes", t.minutes); set("t_depth", t.depth); set("t_depth_hint", t.depth_hint);
     set("t_model", t.model); renderModels();
-    set("t_privacy", t.privacy); set("t_anon", t.anon); set("t_anon_hint", t.anon_hint); set("t_authz", t.authz);
+    set("t_privacy", t.privacy); set("t_anon", t.anon); set("t_anon_hint", t.anon_hint); set("t_authz", t.authz); set("t_dnsudp", t.dnsudp);
     set("t_go", t.go); set("t_est", t.est); set("nokey", t.nokey); set("t_runs", t.runs); set("t_foot", t.foot);
     set("to-list", t.to_list);
     document.querySelectorAll("#feedf button").forEach((b) => { b.textContent = b.dataset.f === "decision" ? t.f_dec : t.f_all; }); set("t_graph", t.graph); set("t_feed", t.feed); set("t_report", t.report); set("t_diff", t.diff); set("t_cov", t.cov);
@@ -235,7 +237,8 @@
       try {
         const r = await api("/api/ai/run", { method: "POST", body: JSON.stringify({
           seeds: $("#seeds").value, budget: Number($("#budget").value), minutes: Number($("#minutes").value) || "auto",
-          max_depth: depth, anon: $("#anon").checked, model, authorized: $("#authorized").checked }) });
+          max_depth: depth, anon: $("#anon").checked, model, authorized: $("#authorized").checked,
+          dns_udp_probes: $("#authorized").checked && $("#dnsudp").checked }) });
         location.hash = r.id;
       } catch (e) {
         err.textContent = `${T().err}: ${e.message}`;

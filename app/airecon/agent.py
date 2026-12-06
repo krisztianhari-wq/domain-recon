@@ -222,6 +222,10 @@ How you work
   dangling at a takeover-prone provider (whoever gets it can run code on the target; report it high). Third-party domains
   only get DNS and RDAP: never add them with add_targets for scanning, and a missing SRI attribute or an old library
   is a hint, not proof of compromise.
+- dns_active_checks and udp_probes exist ONLY if the operator opted in for this run (written authorization); then they are
+  legally sensitive: use them only on active_allowed domains / hosts, once per target, never in a loop. dns_active_checks
+  tries one AXFR per own nameserver, detects NSEC (walkable) vs NSEC3 and tests open recursion; udp_probes sends IKEv2
+  IKE_SA_INIT (post-quantum verdict pq / classical / unknown: silence is unknown), a root NS query and an NTP request.
 - Good leads: subdomains, other servers in OpenAPI specs, hosts in source maps, TLS SANs, admin / dev / staging names,
   exposed tools, outdated versions, the organization's IP ranges (org_ip_lookup, then add_targets).
 - After port_scan, a host record's `pq` field holds the measured TLS quantum resilience per port (`pq` plus
@@ -403,6 +407,8 @@ class Agent:
         self.name, self.parent = name, parent
         self.root = parent.root if parent else self
         self.tools = WORKER_TOOLS if parent else ALL_TOOLS
+        if not ctx.opts.get("dns_udp_probes"):         # a jogilag érzékeny próbák eszközei csak opt-in futásban látszanak
+            self.tools = [t for t in self.tools if t.get("name") not in rtools.OPTIN_TOOLS]
         self.budget = Budget(budget_usd, minutes, parent=parent.budget if parent else None)
         self.auto_time = auto_time and not parent
         base_log = log or (parent.log if parent else (lambda line: None))

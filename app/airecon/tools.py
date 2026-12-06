@@ -67,6 +67,8 @@ def _schema(props: dict) -> dict:
 _HOSTS = {"type": "array", "items": {"type": "string"}, "description": f"Hostnames from the inventory (max {MAX_HOSTS_PER_CALL})."}
 _FROM = {"type": "string", "description": "Inventory host whose data led you to this target; empty string if it comes from the seed."}
 
+OPTIN_TOOLS = {"dns_active_checks", "udp_probes"}     # csak `dns_udp_probes` opt-in futásban kerülnek az ügynök elé
+
 TOOLS = [
     {"name": "inventory",
      "description": "List the current inventory compactly: host, IPs, ASN/org, alive, open ports, finding counts, "
@@ -198,6 +200,22 @@ TOOLS = [
                     "whoever acquires one can run code on the target. Third-party domains get DNS and RDAP lookups "
                     "only; they are never scanned, and add_targets for them stays passive. Run it on live web hosts, "
                     "especially the main sites and login / payment pages.",
+     "input_schema": _schema({"hosts": _HOSTS})},
+    {"name": "dns_active_checks",
+     "description": "OPT-IN, legally sensitive active DNS checks. Only available when the operator enabled them for this run "
+                    "(written authorization). For each given registered (apex) domain whose scope decision is active_allowed: "
+                    "one AXFR attempt per authoritative nameserver (only whether it is allowed, record count, a few sample names), "
+                    "the DNSSEC denial type (NSEC = zone walkable, NSEC3; the zone is not walked) and an open-recursion test "
+                    "(RD=1 query for an unrelated name). Third-party / shared DNS provider nameservers are never probed. "
+                    "Domains that are not active_allowed are skipped. Also tests in-scope hosts with tcp/53 open for open recursion.",
+     "input_schema": _schema({"domains": {"type": "array", "items": {"type": "string"},
+                                          "description": "Registered (apex) domains from the inventory (max 5)."}})},
+    {"name": "udp_probes",
+     "description": "OPT-IN, legally sensitive UDP probes. Only available when the operator enabled them for this run "
+                    "(written authorization). On the IPs of the given hosts (only active_allowed hosts, never CDN / large cloud IPs): "
+                    "IKEv2 IKE_SA_INIT on udp/500 and 4500 with the post-quantum verdict (pq / classical / unknown; ML-KEM via RFC 9370 "
+                    "ADDKE; silence is 'unknown', never 'classical'), a root NS query on udp/53 and an NTP client request on udp/123. "
+                    "At most 2 packets per port. No SNMP.",
      "input_schema": _schema({"hosts": _HOSTS})},
     {"name": "content_discovery",
      "description": "Service-aware path/content discovery on the given hosts (GET only, baseline-404 aware): probes a "
@@ -900,6 +918,65 @@ async def _api(ctx, a):
     return {**res, "hosts": res["hosts"][:40], "skipped": skipped + gated}
 
 
+def _merge_ext(ctx, kind: str, res: dict) -> None:
+    """Az AI-eszköz több hívásának eredménye egy `scans.ext[kind]` rekordba gyűlik (a riport onnan olvassa)."""
+    old = (((ctx.db.get_scan(ctx.scan_id) or {}).get("ext") or {}).get(kind) or {}).get("result") or {}
+    for k in ("domains", "resolvers", "ips", "findings", "log", "skipped"):
+        if k in res or k in old:
+            res[k] = (old.get(k) or []) + (res.get(k) or [])
+    res["probes"] = len(res.get("log") or [])
+    ctx.db.set_ext(ctx.scan_id, kind, {"status": "done", "finished": int(__import__("time").time()), "result": res})
+
+
+async def _active_gate(ctx, names: list[str], tool: str) -> tuple[list[str], list[str], list[dict]]:
+    """Opt-in + szigorú kapu a jogilag érzékeny próbákhoz: csak `active_allowed` host mehet (a bizonyíték nélküli
+    `manual_approval_required` NEM, ellentétben a sima aktív eszközökkel). -> (engedett, az összes ACTIVE host, kihagyottak)."""
+    dec = await refresh_scope(ctx)
+    active = [h for h, (d, _p) in dec.items() if d == ACTIVE]
+    ok, skipped = [], []
+    for h in names:
+        d = dec.get(h, (PASSIVE, []))[0]
+        if d == ACTIVE:
+            ok.append(h)
+        else:
+            skipped.append({"target": h, "reason": f"scope: {d} - {tool} is a legally sensitive probe and needs active_allowed (confirmed ownership)"})
+    return ok, active, skipped
+
+
+_OPTIN_OFF = {"error": "not enabled for this run: the operator did not opt in to active DNS / UDP probes (written authorization). "
+                       "Do not retry; note it as not covered."}
+
+
+async def _dns_active(ctx, a):
+    if not ctx.opts.get("dns_udp_probes"):
+        return dict(_OPTIN_OFF)
+    names, skipped = _pick_hosts(ctx, a["domains"][:5])
+    ok, active, gated = await _active_gate(ctx, names, "dns_active_checks")
+    skipped += gated
+    doms = [h for h in ok if registrable(h) == h]
+    skipped += [{"target": h, "reason": "not a registered (apex) domain"} for h in ok if h not in doms]
+    if not doms:
+        return {"domains": [], "skipped": skipped, "note": "nothing probed"}
+    res = await ctx.engine().dns_active(domains=doms, hosts=active)
+    res["skipped"] = res.get("skipped", []) + skipped
+    _merge_ext(ctx, "dnsactive", res)
+    return {**res, "log": res["log"][:30]}
+
+
+async def _udp(ctx, a):
+    if not ctx.opts.get("dns_udp_probes"):
+        return dict(_OPTIN_OFF)
+    names, skipped = _pick_hosts(ctx, a["hosts"])
+    ok, _active, gated = await _active_gate(ctx, names, "udp_probes")
+    skipped += gated
+    if not ok:
+        return {"ips": [], "skipped": skipped, "note": "nothing probed"}
+    res = await ctx.engine().udp_probe(hosts=ok)
+    res["skipped"] = skipped
+    _merge_ext(ctx, "udp", res)
+    return {**res, "log": res["log"][:30]}
+
+
 _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_subdomains": _discover,
              "dns_probe": _dns_probe, "dns_email_posture": _email_posture, "domain_meta": _domain_meta, "lookalike_domains": _lookalike, "org_ip_lookup": _org_ip,
              "cloud_buckets": lambda c, a: _ext(c, "cloud", a), "code_search": lambda c, a: _ext(c, "code", a),
@@ -907,7 +984,8 @@ _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_s
              "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco,
              "coverage_matrix": _coverage, "scope_decision": _scope_decision, "tls_posture": _tls_posture,
              "takeover_verify": _takeover, "waf_cdn_origin": _edge, "api_inventory": _api, "supply_chain_map": _supply,
-             "mobile_app_inventory": _mobile, "routing_posture": _routing}
+             "mobile_app_inventory": _mobile, "routing_posture": _routing,
+             "dns_active_checks": _dns_active, "udp_probes": _udp}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:
