@@ -41,6 +41,7 @@ from . import seocheck
 from . import takeover
 from . import edge
 from . import apiinv
+from . import supply
 from . import sources
 from . import oidccheck, pin, vulncheck
 from .ports import EXPECTED_WEB, TLS_PORTS, resolve_profile, svc
@@ -787,6 +788,27 @@ class Engine:
                                      follow_redirects=False, verify=False) as client:
             return await apiinv.collect(client, inv, timeout=self.ftimeout, sem=asyncio.Semaphore(max(self.hc, LIGHT_HOSTS)))
 
+    async def supply_chain(self, hosts: list[str] | None = None) -> dict:
+        """Ellátási lánc térkép (`app/supply.py`): hostonként a főoldal (≤2 GET, SSRF-védett kliens), a külső hostnevekre
+        csak DNS + RDAP. A host `supply` mezőjébe ír (csak azt), és az összesítést adja vissza (rows = leletes hostok)."""
+        only = set(hosts) if hosts is not None else None
+        cap = int(os.getenv("RECON_SUPPLY_MAX_HOSTS", str(supply.MAX_HOSTS)))
+        inv = [h for h in self.db.hosts(self.id) if only is None or h["host"] in only]
+        if only is None:
+            inv = [h for h in inv if h.get("alive")][:cap]
+        async with pin.pinned_client(lambda ip: scannable(ip, self.allow_private), headers={"User-Agent": UA},
+                                     follow_redirects=False, verify=False) as client:
+            summ, per = await supply.collect(client, inv, timeout=self.ftimeout,
+                                             sem=asyncio.Semaphore(max(self.hc, LIGHT_HOSTS)))
+        for h, rec in per.items():
+            self.db.update_host_fields(self.id, h, {"supply": rec})
+        rows = [{"host": h, "third_parties": len(r["third_parties"]), "sri": r["sri"], "libs": [f"{x['name']} {x['version']}" for x in r["libs"]],
+                 "unowned": r["unowned"], "csp_weak": r["csp"]["weak"] if r.get("csp") else [],
+                 "findings": [{"id": f["id"], "severity": f["severity"], "title": f["title_en"]} for f in r["findings"]],
+                 "lib_cves": len(r["cve"])} for h, r in per.items() if r.get("status") == "ok"]
+        rows.sort(key=lambda r: (min((supply.SEV_RANK[f["severity"]] for f in r["findings"]), default=9), -r["third_parties"], r["host"]))
+        return {**summ, "hosts": rows}
+
     async def verify_takeover(self, hosts: list[str]) -> list[dict]:
         """Önálló takeover-ellenőrzés a megadott hostokra (AI Recon `takeover_verify`): DNS + egy GET a hosztra.
         Csak a CNAME-ja alapján ismert szolgáltatójú hostot értékel; az eredmény a host `takeover` mezőjébe is megy."""
@@ -889,7 +911,7 @@ class Engine:
             if fs:
                 self.db.update_host_fields(self.id, host, {field: fs})
 
-    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge", "api")
+    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge", "api", "supply")
 
     async def run_ext(self, kind: str, keywords: list[str] | None = None, domain: str | None = None) -> dict | None:
         """Bővített felderítés: cloud (felhő-tárhelyek) / code (GitHub-kódkeresés) / related (kapcsolódó domainek).
@@ -910,6 +932,9 @@ class Engine:
                 res = edge.analyze(self.db.hosts(self.id), base)
             elif kind == "api":
                 res = await self.api_inventory()
+            elif kind == "supply":
+                res = await self.supply_chain()
+                res["hosts"] = res["hosts"][:80]
             elif kind == "brandefense":
                 # csak az eszközlista hostjai kerülnek a leltárba; az incidensekből csak darabszám marad
                 res = await brandefense.collect(base)

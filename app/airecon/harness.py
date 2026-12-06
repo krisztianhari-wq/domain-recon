@@ -22,6 +22,8 @@ IMPACT = {"critical": 10.0, "high": 7.0, "medium": 4.0, "low": 2.0, "info": 0.5}
 CERTAINTY = {"observed": 1.0, "fingerprint": 0.85, "version": 0.7, "banner": 0.6, "version-distro": 0.4}
 OWN = {"strong": 1.0, "shared_ip": 0.6, APPROVAL: 0.5, PASSIVE: 0.1}
 WEB_PORTS = {80, 443, 8080, 8443}
+UNOWNED_IDS = {"supply-unregistered-domain", "supply-expiring-domain", "supply-dangling-claimable"}
+UNOWNED_BOOST = 1.5
 SHARED_ONLY = {"shared_ip"}      # csak közös IP = harmadik fél együttes előfordulása, nem tulajdon-bizonyíték
 
 
@@ -50,7 +52,7 @@ def exposure(h: dict) -> float:
 
 
 def certainty(f: dict) -> float:
-    if f.get("kind") in ("vuln", "svc", "disco"):
+    if f.get("kind") in ("vuln", "svc", "disco", "supply"):
         return CERTAINTY["observed"]
     return CERTAINTY.get(f.get("method") or "version", 0.7)
 
@@ -64,6 +66,8 @@ def finding_score(f: dict, h: dict | None = None) -> float:
     h = h or {}
     own = OWN.get(ownership_class(h.get("scope"), h.get("provenance")), 1.0)
     mod = 1.0 + (0.5 if f.get("kev") else 0.0) + min(1.0, max(0.0, float(f.get("epss") or 0)))
+    if str(f.get("id") or "") in UNOWNED_IDS:        # gazdátlan script-/iframe-domain: aki megszerzi, kódot futtat a célon
+        mod *= UNOWNED_BOOST
     expo = exposure(h) if h else 1.0
     return round(IMPACT.get(f.get("severity"), 0.5) * expo * certainty(f) * own * freshness(h) * mod, 3)
 
@@ -108,7 +112,8 @@ def rank_hosts(hosts: list[dict], findings_of, gaps: dict[str, int] | None = Non
 # ------------------------------- eszkalációs létra -------------------------------
 L_PASSIVE, L_OWNER, L_READ, L_SERVICE, L_DEEP = 0, 1, 2, 3, 4
 LEVEL_NAMES = ["passive evidence", "ownership confirmation", "read-only HTTP/TLS", "service scan", "approved deep check"]
-_TOOL_LEVEL = {"cve_check": L_READ, "exposed_tools": L_READ, "content_discovery": L_READ, "port_scan": L_SERVICE}
+_TOOL_LEVEL = {"cve_check": L_READ, "exposed_tools": L_READ, "content_discovery": L_READ, "supply_chain_map": L_READ,
+               "port_scan": L_SERVICE}
 
 
 def tool_level(tool: str, args: dict | None = None) -> int | None:
@@ -151,7 +156,7 @@ def ladder_reason(tool: str, args: dict, scope: str | None, prov: list | None, o
 
 # ------------------------------- közös feladatnapló -------------------------------
 PROFILE_RANK = {"service": 1, "common": 2, "full": 3}
-BOARD_TOOLS = ("port_scan", "cve_check", "exposed_tools", "content_discovery")
+BOARD_TOOLS = ("port_scan", "cve_check", "exposed_tools", "content_discovery", "supply_chain_map")
 
 
 def _norm(h) -> str:
