@@ -21,7 +21,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, brandefense, cvedb, engine, orgip, pin, report, seocheck
+from . import __version__, brandefense, cvedb, engine, kemtrail, orgip, pin, report, seocheck
 from .db import DB
 from .ports import resolve_profile
 
@@ -243,7 +243,7 @@ async def healthz():
 
 @app.get("/api/version")
 async def api_version():
-    return {"version": __version__, "build": BUILD, "brandefense": brandefense.enabled()}
+    return {"version": __version__, "build": BUILD, "brandefense": brandefense.enabled(), "kemtrail": kemtrail.available()}
 
 
 @app.get("/api/vulndb-status")
@@ -695,6 +695,8 @@ async def api_scan_ext(scan_id: str, kind: str, payload: dict = Body(default={})
         raise HTTPException(409, "Már fut.")
     if kind == "brandefense" and not brandefense.enabled():
         raise HTTPException(400, "A Brandefense-csatoló nincs beállítva.")
+    if kind == "kemtrail" and not kemtrail.available():
+        raise HTTPException(400, "A kemtrail nincs telepítve (PATH / RECON_KEMTRAIL).")
     kws = [str(k)[:40] for k in (payload.get("keywords") or [])][:4] if isinstance(payload, dict) else []
     engine.start_ext(db, scan_id, kind, kws)
     return {"ok": True}
