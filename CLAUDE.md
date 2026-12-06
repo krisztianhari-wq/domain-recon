@@ -67,6 +67,8 @@ Domain-feltérképező: aldomének (CT + passzív források) → DNS → (aktív
   `auth` = cert: `weak` ha RSA <2048 vagy MD5/SHA-1 aláírás. Riport: portonkénti sor + összesítés, XLSX `PQ (TLS)` oszlop.
   DNSSEC: DS + DNSKEY → `posture.dnssec_algs` / `dnssec_keys` (`enrich.dnssec_crypto`; elavult alg., RSA <2048 = ⚠). PQ DNSSEC-alg. még nincs.
   Áttekintés és a további (P2/P3) helyek: `docs/pqc-attekintes.md`. Teszt: `tests/test_pqscan.py`.
+  **Közös kód:** a nyilvános PQC-ellenőrző (pqcheck-web) a `pqscan.py`-t és az `sshscan.py`-t változatlanul átveszi. Ha ezek
+  módosulnak, kiadás után ott le kell futtatni a `scripts/sync-scanner.sh vX.Y.Z` szkriptet; a hash-ellenőrzés jelzi, ha elcsúszott.
 - Exportok hostonként tagolva (figyelmet igénylő → élő → nem élő). XLSX: host×port soronként, host-mező minden sorban (a sávozás miatt), HTTP-státusz színkód, fagyasztás+szűrő; de-brandelt paletta (#0E2733 fejléc, #0B8FA0 akcent) – nem céges színek.
 - Biztonság (AUDIT.md): CSV-képletinjekció (`_csv_safe`), SSRF (loopback/link-local/169.254 soha), `RECON_MAX_HOSTS=750`, `RECON_MAX_SOCKETS=512`, domain-hosszkorlát (ReDoS), SQL oszlopnév-fehérlista, `RECON_PROXY_SECRET` (`X-Recon-Proxy`) mélységi védelem, `RECON_ALLOWED_HOSTS`. CSP `style-src 'self' 'unsafe-inline'` (dinamikus sávok).
 
