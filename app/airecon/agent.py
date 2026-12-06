@@ -20,6 +20,7 @@ from app import enrich, takeover
 from app.psl import registrable
 from app.airecon import coverage as cov
 from app.airecon import diff as rdiff
+from app.airecon import harness
 from app.airecon import tools as rtools
 from app.airecon.anon import Anonymizer
 from app.airecon.scope import ACTIVE, PASSIVE, normalize_target
@@ -41,7 +42,25 @@ BASELINE = os.getenv("RECON_AI_BASELINE", "1") != "0"
 BASELINE_TIME_FRAC = 0.4        # az időkeret ennyi része jut legfeljebb az alapkörre
 BASELINE_MAX_HOSTS = int(os.getenv("RECON_AI_BASELINE_HOSTS", "100"))   # ennél több hostot az ügynök mélyít
 BASELINE_POSTURE_EXTRA = int(os.getenv("RECON_AI_POSTURE_EXTRA", "5"))   # a leltárból ennyi további regisztrált domain posture-e
+BASELINE_POSTURE_PAR = 4        # egyszerre feldolgozott domain-posture (csak DNS)
+BASELINE_BATCH_PAR = int(os.getenv("RECON_AI_BASELINE_PAR", "2"))   # egyszerre futó portscan-köteg (a közös socket-korlát alatt)
 BASELINE_POSTURE_TIMEOUT = 60   # egy domain DNS/e-mail posture-ének határideje (s)
+# Keret-tartalék a lefedettségre (7. fázis, 2026-12-06): az idő- és pénzkeret RESERVE_FRAC része arra van fenntartva, hogy az
+# alapkör után a lefedettségi mátrix még nem futott (`pending`) cellái a hatóköri szabályok szerint, determinisztikusan,
+# kis kötegekben lefussanak (nincs modellköltség). A felfedező kitérők a tartalékon felüli keretből mennek; a tartalék
+# elérésekor (idő: marad ≤ 25%, pénz: elköltve ≥ 75%) a söprés lefut, utána a maradék az ügynöké.
+SWEEP = os.getenv("RECON_AI_SWEEP", "1") != "0"           # a tesztek kikapcsolják (nincs hálózat)
+RESERVE_FRAC = float(os.getenv("RECON_AI_RESERVE", "0.25"))
+SWEEP_BATCH = 8            # induló köteg (host); a mért sebességből igazodik
+SWEEP_MAX_BATCH = 25
+SWEEP_CALL_CAP = 240       # egy söprés-hívás határideje (s) – jóval a 6 perces eszközkorlát alatt
+SWEEP_MARGIN = 30          # a söprés ennyi másodperccel az időkeret vége előtt megáll
+SWEEP_MIN_SECONDS = 60     # ennél kevesebb időnél nem indul söprés
+SWEEP_FINISH_MAX = 300     # a `finish` / a záró söprés felső ideje (s)
+FINISH_SWEEPS = 2          # a `finish`-t legfeljebb ennyiszer halasztja el a harness söpréssel
+# Leállás a várható haszon alapján: ha az utolsó STALL_TURNS kör nem hozott új hostot vagy leletet, és a lefedettség kész,
+# az ügynök leáll; ha van még söpörhető rés és van keret, előbb a söprés fut (nem áll le).
+STALL_TURNS = int(os.getenv("RECON_AI_STALL", "3"))
 CVE_SWEEP = os.getenv("RECON_AI_CVE_SWEEP", "1") != "0"   # a tesztek kikapcsolják (nincs hálózat)
 # a megszakított fázis állapotmezője a scan-rekordban
 _PHASE_STATUS = {"port_scan": "active_status", "cve_check": "cve_status", "exposed_tools": "svc_status"}
@@ -71,6 +90,7 @@ def worst_price(model: str) -> tuple[float, float, float, float]:
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
 
 # Alagensek (nagy scope): a tervező `delegate`-tel önálló feladatot ad egy olcsóbb modellnek.
+SUGGEST_N = 5                   # a státuszsorban javasolt, pontozott hostok száma
 SUBAGENT_MODEL = os.getenv("RECON_AI_SUBAGENT_MODEL", "claude-sonnet-5-5")
 SUBAGENT_MIN_ALIVE = int(os.getenv("RECON_AI_SUBAGENT_MIN_ALIVE", "40"))   # ennyi élő host alatt nincs alagens
 SUBAGENT_MAX_PAR = 3          # egyszerre futó alagensek
@@ -216,10 +236,10 @@ def scanner_highlights(db, scan_id: str, limit: int = 40) -> list[dict]:
     for h in db.hosts(scan_id):
         for f in rtools._findings(h):
             if f.get("severity") in ("critical", "high"):
-                out.append({"host": h["host"], **{k: f[k] for k in ("severity", "kind", "id", "title", "cve", "kev", "epss",
-                                                                        "cve_count", "kev_cves", "method")
-                                                   if f.get(k) is not None}})
-    out.sort(key=lambda f: (f["severity"] != "critical", not f.get("kev"), f["host"]))
+                out.append({"host": h["host"], "score": harness.finding_score(f, h),
+                            **{k: f[k] for k in ("severity", "kind", "id", "title", "cve", "kev", "epss",
+                                                 "cve_count", "kev_cves", "method") if f.get(k) is not None}})
+    out.sort(key=lambda f: (f["severity"] != "critical", -f["score"], f["host"]))   # a kritikusok elöl, azon belül pontszám
     return out[:limit]
 
 
@@ -361,6 +381,12 @@ class Agent:
             self.delegated_usd = 0.0
             self.sub_sem = asyncio.Semaphore(SUBAGENT_MAX_PAR)
             self.sub_seq = 0
+            self.board = harness.TaskBoard()      # közös feladatnapló: ki mit vett fel, mi kész
+            self.sweep_tried: set[tuple[str, str]] = set()
+            self.reserve_done = False
+            self.finish_sweeps = 0
+            self.agent_findings = 0
+            self.last_sig, self.stall = None, 0
         self.finish_reason = ""
         self.goals: dict[int, dict] = {}
         self.finished = False
@@ -416,12 +442,13 @@ class Agent:
                 return {"error": f"finding rejected: {err}"}
             self._ev("finding", {k: args.get(k) for k in ("goal_id", "host", "severity", "title", "evidence",
                                                           "evidence_ids")}, parent)
+            self.root.agent_findings += 1
             self.log(f"finding [{args.get('severity')}] {args.get('host')}: {args.get('title')}")
             return {"ok": True}
         if name == "delegate" and not self.parent:
             return await self._delegate(args, parent)
         if name == "finish":
-            push = self._finish_pushback()
+            push = await self._finish_pushback()
             if push:
                 return push
             self.finished = True
@@ -435,15 +462,38 @@ class Agent:
                    if isinstance(args.get(k), list)]
         self._ev("tool_start", {"tool": name, "intent": args.get("intent"), "targets": targets[:12],
                                 "n_targets": len(targets)}, parent)
+        # közös feladatnapló: amit egy ügynök már lefuttatott / épp futtat, azt a másik nem ismétli
+        claimed, dups = None, []
+        if name in harness.BOARD_TOOLS and isinstance(args.get("hosts"), list):
+            cap_n = rtools.MAX_HOSTS_PER_CALL
+            claimed, dups = self.root.board.claim(self.name, name, args, args["hosts"][:cap_n])
+            if dups:
+                self._ev("note", {"text": f"Duplicate {name} skipped for {len(dups)} host(s) already done / in progress: "
+                                          + ", ".join(f"{d['host']} ({d['by']}, {d['state']})" for d in dups[:8])}, parent)
+            if not claimed:
+                return {"hosts": [], "skipped": [], "deduplicated": dups,
+                        "note": "every requested host already has this check (done or in progress by an agent); "
+                                "nothing was run. See host_details / coverage_matrix for the results."}
+            args = {**args, "hosts": claimed + list(args["hosts"][cap_n:])}
         limit = min(TOOL_TIMEOUT, self.budget.seconds_left(), cap if cap is not None else TOOL_TIMEOUT)
+        ok = False
         try:
-            res = await asyncio.wait_for(rtools.run_tool(self.ctx, name, args), timeout=max(1.0, limit))
-        except TimeoutError:
-            if name in _PHASE_STATUS:
-                self.ctx.db.set_status(self.ctx.scan_id, "done", **{_PHASE_STATUS[name]: "canceled"})
-            res = {"error": f"tool stopped after {limit / 60:.0f} min (time limit); results so far are in the "
-                            "inventory. Narrow the request: fewer hosts or a smaller port profile."}
-            rtools.mark_failed(self.ctx, name, args, f"stopped after {limit / 60:.0f} min (time limit)")
+            try:
+                res = await asyncio.wait_for(rtools.run_tool(self.ctx, name, args), timeout=max(1.0, limit))
+            except TimeoutError:
+                if name in _PHASE_STATUS:
+                    self.ctx.db.set_status(self.ctx.scan_id, "done", **{_PHASE_STATUS[name]: "canceled"})
+                res = {"error": f"tool stopped after {limit / 60:.0f} min (time limit); results so far are in the "
+                                "inventory. Narrow the request: fewer hosts or a smaller port profile."}
+                rtools.mark_failed(self.ctx, name, args, f"stopped after {limit / 60:.0f} min (time limit)")
+            ok = "error" not in res
+        finally:
+            if claimed is not None:
+                self.root.board.finish(self.name, name, args, claimed, ok,
+                                       {_n for sk in (res.get("skipped") or []) if isinstance(sk, dict)
+                                        for _n in [sk.get("target")]} if ok else None)
+        if dups:
+            res = {**res, "deduplicated": dups}
         brief = {k: (len(v) if isinstance(v, list) else v) for k, v in res.items()
                  if k in ("error", "added", "new_hosts", "hosts", "skipped", "total", "prefix_total")}
         eid = None
@@ -486,8 +536,19 @@ class Agent:
         return sorted(h["host"] for h in self.ctx.db.hosts(self.ctx.scan_id)
                       if h.get("alive") and not h.get("scanned") and not rtools._cdn(h) and h.get("scope") != PASSIVE)
 
-    def _finish_pushback(self) -> dict | None:
-        if self.parent or self.stopping or self.finish_pushbacks >= FINISH_PUSHBACKS:
+    async def _finish_pushback(self) -> dict | None:
+        if self.parent or self.stopping:
+            return None
+        # Van még söpörhető rés és van keret: a zárás előtt a harness lefuttatja (nem az ügynök kérése dönt). A söprés
+        # eredménye az ügynök elé kerül, és a következő `finish` már elfogadott (legfeljebb FINISH_SWEEPS alkalom).
+        if SWEEP and self.finish_sweeps < FINISH_SWEEPS and self._resources_ok() and self._gap_work():
+            self.finish_sweeps += 1
+            res = await self._sweep(self._sweep_secs(SWEEP_FINISH_MAX), "before finish")
+            self._ev("stop", {"by": "harness", "reason": "finish deferred: coverage sweep ran first"})
+            return {"error": "finish deferred: there were open coverage checks and budget left, so the harness ran them "
+                             "(deterministic sweep). Review what it found (inventory / coverage_matrix), deepen where "
+                             "the scored suggestions point, then call finish again.", "sweep": res}
+        if self.finish_pushbacks >= FINISH_PUSHBACKS:
             return None
         left = self.unscanned()
         b = self.budget
@@ -561,12 +622,27 @@ class Agent:
         line = (f"{who} budget used ${self.budget.spent:.2f} of ${self.budget.usd:.2f} "
                 f"({self.budget.frac() * 100:.0f}%), {self.budget.minutes_left():.0f} min left; inventory {len(hosts)} "
                 f"hosts, {alive} alive, {scanned} port-scanned, {nf} tool findings; open goals {open_goals}.")
+        line += self._suggest(hosts)
         # zárásra szólít: a keret 80%-ánál, vagy ha az időkeret 15%-a (max. 10 perc) maradt
         if self.budget.frac() >= WRAP_AT or self.budget.minutes_left() < min(10.0, 0.15 * self.budget.minutes) \
                 or self.stopping:
             line += " Wrap up now: close the open goals and call finish." + (
                 " Put your report in the finish reason." if self.parent else "")
         return line
+
+    def _suggest(self, hosts: list[dict] | None = None) -> str:
+        """A pontozás (kitettség × hatás × bizonyosság × tulajdon × frissesség, KEV/EPSS) szerinti következő mélyítési
+        javaslat: a legmagasabb pontú hostok és az okuk. Javaslat, nem utasítás – a hatókör-szabályokat a kód tartja."""
+        hosts = hosts if hosts is not None else self.ctx.db.hosts(self.ctx.scan_id)
+        top = harness.rank_hosts(hosts, rtools._findings, self._gap_counts(hosts), limit=SUGGEST_N)
+        if not top:
+            return ""
+        return " Suggested next (scored): " + "; ".join(
+            f"{t['host']} [{t['score']:.1f}: {', '.join(t['why'][:3])}]" for t in top) + "."
+
+    def _gap_counts(self, hosts: list[dict]) -> dict[str, int]:
+        """Hostonként a sweepelhető (még nem futott) ellenőrzések száma – a pontozásba is beleszámít."""
+        return {h: len(ts) for h, ts in self._gap_work(hosts, tried=False)}
 
     # ----------------------------- API-hívás -----------------------------
     def _reserve(self) -> float:
@@ -598,6 +674,129 @@ class Agent:
         self.store.update_run(self.run_id, spent_usd=round(rb.spent, 4), tokens=rb.tokens)
         return resp
 
+    # ----------------------------- lefedettségi söprés (keret-tartalék) -----------------------------
+    def _gap_work(self, hosts: list[dict] | None = None, tried: bool = True) -> list[tuple[str, list[str]]]:
+        """A söpörhető rések: [(host, [eszköz…])], pontszám szerint csökkenően. Csak élő, nem passzív host; csak az az
+        eszköz, amelyet az eszkalációs létra a hostra enged, és amelyet a söprés még nem próbált (`tried`).
+        Az eszköz a mátrix `pending` celláiból jön: port_scan (portscan/fingerprint/tls_pq, a CVE-t is futtatja),
+        különben cve_check; exposed_tools; content_discovery."""
+        hosts = hosts if hosts is not None else self.ctx.db.hosts(self.ctx.scan_id)
+        m = self.ctx.cov.live(hosts)
+        by = {h["host"]: h for h in hosts}
+        out = []
+        for row in m["rows"]:
+            h = by.get(row["host"])
+            if not h or not h.get("alive") or h.get("scope") == PASSIVE:
+                continue
+            c = row["cells"]
+            tools = []
+            if any(c[x] == cov.PENDING for x in ("portscan", "fingerprint", "tls_pq")):
+                tools.append("port_scan")
+            elif c["cve"] == cov.PENDING:
+                tools.append("cve_check")
+            if c["exposed_tools"] == cov.PENDING:
+                tools.append("exposed_tools")
+            if c["content_discovery"] == cov.PENDING:
+                tools.append("content_discovery")
+            tools = [t for t in tools if not harness.ladder_reason(t, {"profile": "service"}, h.get("scope"),
+                                                                    h.get("provenance"), self.ctx.opts)
+                     and not (tried and (h["host"], t) in self.root.sweep_tried)]
+            if tools:
+                out.append((h["host"], tools, harness.host_score(h, rtools._findings(h))[0]))
+        out.sort(key=lambda r: (-r[2], r[0]))
+        return [(h, ts) for h, ts, _ in out]
+
+    def _resources_ok(self, need_s: float = SWEEP_MIN_SECONDS) -> bool:
+        """A söprésnek csak idő kell (modellköltsége nincs)."""
+        return self.budget.seconds_left() >= need_s
+
+    async def _sweep(self, seconds: float, why: str) -> dict:
+        """Determinisztikus söprés: a mátrix még nem futott celláit a hatóköri szabályok (kapu + létra) szerint, pontszám
+        szerinti sorrendben, adaptív kis kötegekben futtatja. A köteg mérete a mért host-/másodperc sebességből
+        igazodik (cél: a hívás a határidő felénél végezzen), időtúllépés után felez – így nem fut bele az eszközkorlátba.
+        Minden hívás az `_exec`-en át megy (napló, bizonyíték, feladatnapló, duplikáció-szűrés). Modellköltsége nincs."""
+        root = self.root
+        t0 = time.time()
+        t_end = t0 + max(0.0, seconds)
+        await rtools.refresh_scope(self.ctx)
+        n, rounds, ran, timeouts = SWEEP_BATCH, 0, {}, 0
+        while t_end - time.time() > 8 and not self.stopping:
+            work = self._gap_work()
+            if not work:
+                break
+            batch = work[:n]
+            per: dict[str, list[str]] = {}
+            for h, ts in batch:
+                for t in ts:
+                    per.setdefault(t, []).append(h)
+                    root.sweep_tried.add((h, t))
+            cap = min(SWEEP_CALL_CAP, t_end - time.time())
+            t1 = time.time()
+            calls = []
+            for t, hs in per.items():
+                a = {"intent": "harness coverage sweep (deterministic)", "goal_id": 0, "hosts": hs}
+                if t == "port_scan":
+                    a["profile"] = "service"
+                calls.append(self._exec(t, a, cap=cap))
+            outs = await asyncio.gather(*calls)
+            dt = time.time() - t1
+            rounds += 1
+            for t, hs in per.items():
+                ran[t] = ran.get(t, 0) + len(hs)
+            if any("time limit" in str(o.get("error", "")) for o in outs):
+                timeouts += 1
+                n = max(2, n // 2)
+            else:
+                n = int(min(SWEEP_MAX_BATCH, max(2, 0.5 * cap / max(dt / len(batch), 0.3))))
+        self.ctx.cov.save()
+        out = {"why": why, "rounds": rounds, "ran": ran, "seconds": round(time.time() - t0), "timeouts": timeouts,
+               "remaining_hosts": len(self._gap_work())}
+        self._ev("note", {"text": f"Harness coverage sweep ({why}): {rounds} batch(es), {sum(ran.values())} checks "
+                                  f"({', '.join(f'{k} {v}' for k, v in ran.items()) or 'none'}) in {out['seconds']}s"
+                                  + (f", {timeouts} timeout(s)" if timeouts else "")
+                                  + f"; {out['remaining_hosts']} host(s) with open checks left"}, self.goals[0]["event"])
+        self.log(f"sweep ({why}): {out}")
+        return out
+
+    async def _reserve_step(self) -> str:
+        """A tervező minden köre előtt: (1) a keret-tartalék elérésekor a lefedettségi söprés (egyszer; utána a maradék az
+        ügynöké), (2) leállás a várható haszon alapján. -> üzenet az ügynöknek, "stop", vagy üres."""
+        if SWEEP and not self.reserve_done and self._reserve_due():
+            self.reserve_done = True
+            if self._resources_ok() and self._gap_work():
+                res = await self._sweep(self._sweep_secs(), "coverage reserve")
+                return ("[harness] The coverage reserve was reached, so the harness ran the checks that were still open (in "
+                        f"scope order, in small batches): {json.dumps(res, default=str)}. Their results are in the "
+                        "inventory; use the rest of the budget to deepen where the scored suggestions point, or finish.")
+            return ""
+        if STALL_TURNS and self.stall >= STALL_TURNS:
+            if SWEEP and self._resources_ok() and self._gap_work():
+                self.stall = 0
+                res = await self._sweep(self._sweep_secs(SWEEP_FINISH_MAX), "stalled, open checks left")
+                return ("[harness] The last steps brought nothing new but important checks were still open; the harness "
+                        f"ran them: {json.dumps(res, default=str)}.")
+            if not self._gap_work() or not self._resources_ok():
+                self._ev("stop", {"by": "harness", "reason": f"no new hosts or findings in the last {self.stall} steps; "
+                                                             "coverage complete"})
+                return "stop"
+        return ""
+
+    def _reserve_due(self) -> bool:
+        """A tartalék eléréséig a felfedezés szabad; innentől a söprés jön (idő: ≤ RESERVE_FRAC marad, pénz: ≥ 1-RESERVE_FRAC elköltve)."""
+        b = self.budget
+        return b.minutes_left() <= RESERVE_FRAC * b.minutes or b.frac() >= 1 - RESERVE_FRAC
+
+    def _sweep_secs(self, cap: float = 1e9) -> float:
+        return max(0.0, min(cap, self.budget.seconds_left() - SWEEP_MARGIN))
+
+    def _progress(self) -> None:
+        """Haladás-jel körönként: (hostok, leletek, ügynök-leletek). Ha nem változik, nő a `stall` számláló."""
+        hosts = self.ctx.db.hosts(self.ctx.scan_id)
+        sig = (len(hosts), sum(len(rtools._findings(h)) for h in hosts), self.root.agent_findings)
+        root = self.root
+        root.stall = root.stall + 1 if sig == root.last_sig else 0
+        root.last_sig = sig
+
     # ----------------------------- determinisztikus alapkör -----------------------------
     async def _baseline(self) -> str:
         """Az LLM-től független alapkör a seedekre (Codex 4/12): CT-felderítés, (ha kevés a találat) dns_probe, DNS/e-mail
@@ -608,6 +807,13 @@ class Agent:
         t0, cap = time.time(), BASELINE_TIME_FRAC * self.budget.minutes * 60
         left = lambda: min(cap - (time.time() - t0), self.budget.seconds_left())   # noqa: E731
         sc, lines = self.ctx.scope, []
+        timings: dict[str, float] = {}          # fázisonkénti mérés (s): mi viszi el az alapkör idejét
+        tp = [time.time()]
+
+        def lap(name: str) -> None:
+            now = time.time()
+            timings[name] = round(now - tp[0], 1)
+            tp[0] = now
         roots = sorted(sc.roots)
         seed_hosts = [h for h in sc.seeds if normalize_target(h) and normalize_target(h)[0] == "host"]
         before = len(self.ctx.db.hosts(self.ctx.scan_id))
@@ -626,6 +832,7 @@ class Agent:
             if alive <= 1:
                 r = await tool("dns_probe", domains=seed_hosts[:5], from_host="")
                 lines.append(f"dns_probe (few hosts found): {sum(x.get('added', 0) for x in (r or {}).get('results', []) if isinstance(x, dict))} new hosts")
+        lap("discovery")
         # 2) DNS / e-mail posture: a teljes enrich.domain_posture (tartalmi értékeléssel); a seedek regisztrált domainjei, majd a
         #    leltárból a hatókörön belüli további regisztrált domainek (legfeljebb BASELINE_POSTURE_EXTRA)
         extra: list[str] = []
@@ -638,16 +845,27 @@ class Agent:
         for d in over_x:
             self.ctx.cov.mark(d, "posture", cov.SKIP_BUDGET, f"baseline cap ({BASELINE_POSTURE_EXTRA} extra domains); left to the agent")
         primary, others = (roots[0] if roots else None), {}
-        for d in roots + extra:
+        psem = asyncio.Semaphore(BASELINE_POSTURE_PAR)
+
+        async def posture_one(d: str):
             if left() < 5:
                 self.ctx.cov.mark(d, "posture", cov.SKIP_BUDGET, "baseline time share used up")
+                return d, None, None
+            async with psem:
+                try:
+                    p = await asyncio.wait_for(enrich.domain_posture(d), timeout=max(1.0, min(BASELINE_POSTURE_TIMEOUT, left())))
+                    p["delegation"] = await asyncio.wait_for(takeover.delegation_check(d, p), timeout=max(1.0, min(30.0, left())))
+                except Exception as e:  # noqa: BLE001
+                    self.ctx.cov.mark(d, "posture", cov.ERROR, f"{e.__class__.__name__}")
+                    return d, None, e.__class__.__name__
+            return d, p, None
+
+        # a domainek posture-e egymással párhuzamos (csak DNS-lekérdezés); a feldolgozás sorrendje változatlan (roots, extra)
+        for d, p, err in await asyncio.gather(*(posture_one(d) for d in roots + extra)):
+            if err:
+                lines.append(f"DNS/e-mail posture {d}: failed ({err})")
                 continue
-            try:
-                p = await asyncio.wait_for(enrich.domain_posture(d), timeout=max(1.0, min(BASELINE_POSTURE_TIMEOUT, left())))
-                p["delegation"] = await asyncio.wait_for(takeover.delegation_check(d, p), timeout=max(1.0, min(30.0, left())))
-            except Exception as e:  # noqa: BLE001
-                self.ctx.cov.mark(d, "posture", cov.ERROR, f"{e.__class__.__name__}")
-                lines.append(f"DNS/e-mail posture {d}: failed ({e.__class__.__name__})")
+            if p is None:
                 continue
             self.ctx.cov.set_domain(d, posture=p)
             if d == primary:
@@ -664,39 +882,49 @@ class Agent:
             main = dict(self.ctx.db.get_scan(self.ctx.scan_id).get("posture") or {})
             main["others"] = others
             self.ctx.db.set_posture(self.ctx.scan_id, main)
-        # 3) lookalike domainek (csak DNS, passzív)
-        for d in roots:
-            r = await tool("lookalike_domains", domain=d)
-            if r and "error" not in r:
-                lines.append(f"lookalike domains of {d}: {r.get('registered_total', 0)} registered of {r.get('tried', 0)} tried")
-            elif r:
-                lines.append(f"lookalike domains of {d}: failed")
+        lap("posture")
         # 4) port + szolgáltatás-szkennelés a hatókörön belüli (active_allowed) élő hostokon
         dec = await rtools.refresh_scope(self.ctx)
         todo = sorted(h["host"] for h in self.ctx.db.hosts(self.ctx.scan_id)
                       if h.get("alive") and dec.get(h["host"], ("", []))[0] == ACTIVE)
         over, todo = todo[BASELINE_MAX_HOSTS:], todo[:BASELINE_MAX_HOSTS]
         self.ctx.cov.mark_many(over, "portscan", cov.SKIP_BUDGET, f"baseline host cap ({BASELINE_MAX_HOSTS}); left to the agent")
-        done_hosts = 0
+        done_hosts = [0]
         step = rtools.MAX_HOSTS_PER_CALL
-        for i in range(0, len(todo), step):
+        bsem = asyncio.Semaphore(BASELINE_BATCH_PAR)       # a közös socket-korlát (global_sem) alatt kötegek egymás mellett
+
+        async def scan_batch(i: int):
             batch = todo[i:i + step]
-            if left() < 30:
-                for c in ("portscan", "fingerprint", "tls_pq", "cve", "exposed_tools"):
-                    self.ctx.cov.mark_many(todo[i:], c, cov.SKIP_BUDGET, "baseline time share used up")
-                lines.append(f"stopped: baseline time share used up, {len(todo) - i} hosts left to the agent")
-                break
-            await asyncio.gather(tool("port_scan", hosts=batch, profile="service"), tool("exposed_tools", hosts=batch))
-            done_hosts += len(batch)
+            async with bsem:
+                if left() < 30:
+                    for c in ("portscan", "fingerprint", "tls_pq", "cve", "exposed_tools"):
+                        self.ctx.cov.mark_many(batch, c, cov.SKIP_BUDGET, "baseline time share used up")
+                    return
+                await asyncio.gather(tool("port_scan", hosts=batch, profile="service"), tool("exposed_tools", hosts=batch))
+                done_hosts[0] += len(batch)
+
+        await asyncio.gather(*(scan_batch(i) for i in range(0, len(todo), step)))
+        lap("scan")
+        if todo and done_hosts[0] < len(todo):
+            lines.append(f"stopped: baseline time share used up, {len(todo) - done_hosts[0]} hosts left to the agent")
         if todo:
-            lines.append(f"port scan ('service' profile) + CVE + exposed-tool check: {done_hosts} of {len(todo)} in-scope alive hosts"
+            lines.append(f"port scan ('service' profile) + CVE + exposed-tool check: {done_hosts[0]} of {len(todo)} in-scope alive hosts"
                          + (f"; {len(over)} more over the baseline cap" if over else ""))
         else:
             lines.append("no in-scope alive host to scan yet")
+        # 5) lookalike domainek (csak DNS, passzív) – nem alapvető a szkenneléshez, ezért a végére tettük
+        for d in roots:
+            r = await tool("lookalike_domains", domain=d)
+            if r and "error" not in r:
+                lines.append(f"lookalike domains of {d}: {r.get('registered_total', 0)} registered of {r.get('tried', 0)} tried")
+            elif r:
+                lines.append(f"lookalike domains of {d}: failed")
+        lap("lookalike")
         self.ctx.cov.save()
         added = len(self.ctx.db.hosts(self.ctx.scan_id)) - before
-        self._ev("note", {"text": f"Baseline done in {time.time() - t0:.0f}s: " + "; ".join(lines)}, self.goals[0]["event"])
-        self.log(f"baseline done ({time.time() - t0:.0f}s, +{added} hosts)")
+        tim = ", ".join(f"{k} {v:.0f}s" for k, v in timings.items())
+        self._ev("note", {"text": f"Baseline done in {time.time() - t0:.0f}s ({tim}): " + "; ".join(lines)}, self.goals[0]["event"])
+        self.log(f"baseline done ({time.time() - t0:.0f}s: {tim}; +{added} hosts)")
         m = self.ctx.cov.live(self.ctx.db.hosts(self.ctx.scan_id))
         return ("\n\nThe harness already ran the deterministic baseline (you do not need to repeat it): " + "; ".join(lines)
                 + ". Coverage so far (host x check): " + " | ".join(cov.summary_lines(m)) + ". Deepen from here: new hosts, "
@@ -722,6 +950,13 @@ class Agent:
                 if self.budget.max_out(self.model, self._reserve()) < MIN_OUT:   # a maradék az összegzésé
                     status, reason = "partial", "budget limit"
                     break
+                if not self.parent:
+                    note = await self._reserve_step()
+                    if note == "stop":
+                        reason = "no new findings or hosts in the last steps and the coverage is complete"
+                        break
+                    if note:
+                        messages.append({"role": "user", "content": note + "\n" + self._status()})
                 resp = await self._call(messages)
                 if resp.stop_reason == "refusal":
                     self.refusals += 1
@@ -768,6 +1003,8 @@ class Agent:
                         txt = txt[:RESULT_CAP] + ' …[truncated: narrow the request]'
                     results.append({"type": "tool_result", "tool_use_id": u.id, "content": txt,
                                     **({"is_error": True} if "error" in res else {})})
+                if not self.parent:
+                    self._progress()
                 messages.append({"role": "user", "content": results + [{"type": "text", "text": self._status()}]})
         else:
             status, reason = "partial", "turn limit"
@@ -800,6 +1037,7 @@ class Agent:
                 kickoff += await self._baseline()
             messages: list = [{"role": "user", "content": self.anon.out(kickoff) + "\n\n" + self._status()}]
             status, reason = await self._loop(messages)
+            await self._final_sweep(reason)
             await self._cve_sweep()
             await rtools.refresh_scope(self.ctx)                # a végső eredet/döntés a leltárba és a riportba
             self.ctx.cov.freeze(reason)                         # a lefedettségi mátrix a futás végén befagy
@@ -817,6 +1055,12 @@ class Agent:
         self.store.update_run(self.run_id, status=status, summary=summary, critical=crit, finished=int(time.time()))
         return {"status": status, "reason": reason, "spent_usd": round(self.budget.spent, 4), "critical": crit,
                 "summary": summary}
+
+    async def _final_sweep(self, reason: str) -> None:
+        """A ciklus után (keret / leállás miatt is): ha maradt söpörhető rés és van még idő, a harness lefuttatja – a
+        lefedettség nem az ügynök kedvétől függ. Időkeret-lejáratnál vagy felhasználói leállításnál nincs mit tenni."""
+        if SWEEP and reason != "stopped by user" and self._resources_ok(SWEEP_MIN_SECONDS) and self._gap_work():
+            await self._sweep(self._sweep_secs(SWEEP_FINISH_MAX), "after the agent loop")
 
     async def _cve_sweep(self) -> None:
         """Záró, determinisztikus CVE-ellenőrzés (fejléc + ujjlenyomat, GET-only) minden élő hoston, amelyen még nem

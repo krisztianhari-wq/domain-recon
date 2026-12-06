@@ -18,6 +18,7 @@ from app import edge, orgip, takeover
 from app.airecon import coverage as cov
 from app.airecon.scope import ACTIVE, APPROVAL, PASSIVE, Scope, ip_class, may_portscan, normalize_target
 from app.psl import registrable
+from app.airecon import harness
 
 MAX_HOSTS_PER_CALL = 50
 MAX_FULL_SCAN_HOSTS = 20
@@ -283,13 +284,23 @@ async def refresh_scope(ctx: ToolContext) -> dict[str, tuple[str, list[str]]]:
     return dec
 
 
-async def _gate(ctx: ToolContext, hosts: list[str]) -> tuple[list[str], list[dict]]:
+async def _gate(ctx: ToolContext, hosts: list[str], tool: str = "", args: dict | None = None) -> tuple[list[str], list[dict]]:
     """Aktív ellenőrzés előtti kapu: a `passive_only` (lookalike) host kimarad. A bizonyíték nélküli
-    (`manual_approval_required`) Krisz döntése szerint fut, de jelölve marad a leltárban és a riportban."""
+    (`manual_approval_required`) Krisz döntése szerint fut, de jelölve marad a leltárban és a riportban.
+    `tool` megadva: az eszkalációs létra (harness.py) is dönt – a csak közös IP-n alapuló együttes előfordulás passzív."""
     dec = await refresh_scope(ctx)
-    ok = [h for h in hosts if dec.get(h, (PASSIVE, []))[0] != PASSIVE]
-    skipped = [{"target": h, "reason": "scope: passive_only (lookalike domain, not owned by the seeds' organisation); "
-                                       "active checks are not allowed"} for h in hosts if h not in ok]
+    ok, skipped = [], []
+    for h in hosts:
+        d, prov = dec.get(h, (PASSIVE, []))
+        if d == PASSIVE:
+            skipped.append({"target": h, "reason": "scope: passive_only (lookalike domain, not owned by the seeds' organisation); "
+                                                   "active checks are not allowed"})
+            continue
+        why = harness.ladder_reason(tool, args or {}, d, prov, ctx.opts) if tool else ""
+        if why:
+            skipped.append({"target": h, "reason": why})
+        else:
+            ok.append(h)
     return ok, skipped
 
 
@@ -616,7 +627,7 @@ async def _port_scan(ctx, a):
         return {"error": "profile 'full' is disabled for this run (it can take hours per filtered host); "
                          "use 'common'"}
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
-    hosts, gated = await _gate(ctx, hosts)
+    hosts, gated = await _gate(ctx, hosts, "port_scan", a)
     skipped += gated
     if a["profile"] == "full" and len(hosts) > MAX_FULL_SCAN_HOSTS:
         skipped += [{"target": h, "reason": f"profile 'full' is limited to {MAX_FULL_SCAN_HOSTS} hosts"}
@@ -638,7 +649,7 @@ async def _port_scan(ctx, a):
 
 async def _cve(ctx, a):
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
-    hosts, gated = await _gate(ctx, hosts)
+    hosts, gated = await _gate(ctx, hosts, "cve_check", a)
     skipped += gated
     await ctx.engine().run_cve(hosts=hosts)
     _cov_phase(ctx, "cve_check", hosts, skipped)
@@ -647,7 +658,7 @@ async def _cve(ctx, a):
 
 async def _svc(ctx, a):
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
-    hosts, gated = await _gate(ctx, hosts)
+    hosts, gated = await _gate(ctx, hosts, "exposed_tools", a)
     skipped += gated
     await ctx.engine().run_svc(hosts=hosts)
     _cov_phase(ctx, "exposed_tools", hosts, skipped)
@@ -656,7 +667,7 @@ async def _svc(ctx, a):
 
 async def _disco(ctx, a):
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
-    hosts, gated = await _gate(ctx, hosts)
+    hosts, gated = await _gate(ctx, hosts, "content_discovery", a)
     skipped += gated
     await ctx.engine().run_disco(hosts=hosts)
     _cov_phase(ctx, "content_discovery", hosts, skipped)
