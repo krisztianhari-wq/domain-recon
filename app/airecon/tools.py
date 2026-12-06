@@ -14,7 +14,7 @@ import json
 import re
 
 from app import engine as _engine
-from app import edge, orgip, takeover
+from app import edge, orgip, routing, takeover
 from app.airecon import coverage as cov
 from app.airecon.scope import ACTIVE, APPROVAL, PASSIVE, Scope, ip_class, may_portscan, normalize_target
 from app.psl import registrable
@@ -165,6 +165,13 @@ TOOLS = [
                     "review leads (scope as already decided by the scope gate): they are never added to the inventory "
                     "or scanned by this tool. No new requests.",
      "input_schema": _schema({"domain": {"type": "string"}})},
+    {"name": "routing_posture",
+     "description": "RPKI / BGP routing posture of the public IPs of the inventory (or of the given hosts): announcing prefix, "
+                    "origin AS, RPKI validity (valid / invalid / not-found / unknown), multiple origin ASes (MOAS) and "
+                    "more-specific announcements. Source: RIPEstat Data API (only IP addresses leave the machine, nothing "
+                    "touches the target). unknown means the source did not answer, never a finding. RPKI-invalid is high; "
+                    "a missing ROA is informational (often the hosting provider's prefix).",
+     "input_schema": _schema({"hosts": {**_HOSTS, "description": _HOSTS["description"] + " Empty list = all inventory hosts."}})},
     {"name": "api_inventory",
      "description": "One-place API inventory for the given hosts: public OpenAPI/Swagger specs (endpoint, write-operation and "
                     "unauthenticated-write counts, declared auth schemes), GraphQL endpoint presence (read-only {__typename} "
@@ -841,6 +848,13 @@ async def _edge(ctx, a):
     return {**res, "hosts": res["hosts"][:60], "origin_candidates": res["origin_candidates"][:30]}
 
 
+async def _routing(ctx, a):
+    only = set(a.get("hosts") or [])
+    inv = [h for h in ctx.db.hosts(ctx.scan_id) if not only or h["host"] in only]
+    res = await routing.analyze(inv)
+    return {**res, "prefixes": res["prefixes"][:60], "findings": res["findings"][:40]}
+
+
 async def _supply(ctx, a):
     hosts, skipped = _pick_hosts(ctx, a["hosts"])
     hosts, gated = await _gate(ctx, hosts, "supply_chain_map", a)
@@ -868,7 +882,7 @@ _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_s
              "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
              "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco,
              "coverage_matrix": _coverage, "scope_decision": _scope_decision, "tls_posture": _tls_posture,
-             "takeover_verify": _takeover, "waf_cdn_origin": _edge, "api_inventory": _api, "supply_chain_map": _supply}
+             "takeover_verify": _takeover, "waf_cdn_origin": _edge, "routing_posture": _routing, "api_inventory": _api, "supply_chain_map": _supply}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:

@@ -339,7 +339,7 @@ function renderExt(s) {
   $("#extcard").classList.toggle("hide", !passiveDone || s.status === "error" || (s.opts || {}).target_kind === "ip");
   const ext = s.ext || {};
   $("#ext-brandefense").classList.toggle("hide", !BD_ON);
-  ["related", "code", "cloud", "edge", "api", "supply", "brandefense"].forEach(k => {
+  ["related", "code", "cloud", "edge", "api", "supply", "routing", "brandefense"].forEach(k => {
     const run = (ext[k] || {}).status === "running";
     const b = $("#ext-" + k);
     b.disabled = run;
@@ -396,6 +396,20 @@ function renderExt(s) {
       + (sc.libs.length ? `<div class="extlist">${sc.libs.map(x => `<span class="tag">${esc(x.name)} ${esc(x.version)} · ${x.hosts_n}</span>`).join(" ")}</div>` : "")
       + `<p class="sub">${esc(sc.note)}</p>`;
   }
+  const rt = (ext.routing || {}).result;
+  if (rt) {
+    const c = rt.counts || {};
+    html += `<h3 class="exth">${esc(t("ext_routing"))} · ${rt.prefixes_n}</h3>`
+      + `<p class="sub">${esc(t("ext_routing_sum", rt.ips_checked, rt.prefixes_n, c.valid || 0, c.invalid || 0, c["not-found"] || 0, c.unknown || 0))}</p>`
+      + (rt.ips_unknown ? `<p class="note warn">${esc(t("ext_routing_unk", rt.ips_unknown))}</p>` : "")
+      + (rt.prefixes.length ? `<div class="tablewrap"><table><tr><th>${esc(t("ext_routing_prefix"))}</th><th>${esc(t("ext_routing_origin"))}</th><th>${esc(t("ext_routing_rpki"))}</th><th>${esc(t("ext_routing_flags"))}</th><th>${esc(t("ext_routing_hosts"))}</th></tr>`
+        + rt.prefixes.map(p => `<tr><td class="m">${esc(p.prefix)}</td><td class="m">${(p.origins || []).map(a => "AS" + esc(a)).join(", ")}</td>
+          <td class="m"><span class="bdg ${p.rpki === "invalid" ? "bad" : ""}">${esc(p.rpki)}</span></td>
+          <td class="m">${(p.findings || []).map(f => `<span class="tag" title="${esc(fl(f, "evidence"))}">${esc(fl(f, "title"))}</span>`).join(" ") || "—"}</td>
+          <td class="m">${(p.hosts || []).slice(0, 4).map(esc).join("<br>")}${(p.hosts || []).length > 4 ? ` <span class="muted">+${p.hosts.length - 4}</span>` : ""}</td></tr>`).join("") + "</table></div>"
+        : `<p class="sub">${esc(t("ext_routing_none"))}</p>`)
+      + `<p class="sub">${esc(rt.note)}</p>`;
+  }
   const ed = (ext.edge || {}).result;
   if (ed) {
     html += `<h3 class="exth">${esc(t("ext_edge"))} · ${ed.edge_hosts}</h3>`
@@ -418,7 +432,7 @@ function renderExt(s) {
           + `<p class="sub">${esc(t("bd_by_type"))}: ${cnt(inc.by_type)}</p><p class="sub">${esc(t("bd_by_status"))}: ${cnt(inc.by_status)}</p>`
           + `<p class="sub">${esc(t("bd_inc_note"))}</p>`);
   }
-  ["related", "code", "cloud", "edge", "api", "supply", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
+  ["related", "code", "cloud", "edge", "api", "supply", "routing", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
   $("#extres").innerHTML = html;
 }
 
@@ -1058,7 +1072,7 @@ $("#cvego").addEventListener("click", startCve);
 $("#svcgo").addEventListener("click", startSvc);
 $("#discogo").addEventListener("click", startDisco);
 $("#lkgo").addEventListener("click", startLookalike);
-["related", "code", "cloud", "edge", "api", "supply", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
+["related", "code", "cloud", "edge", "api", "supply", "routing", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
 $("#seogo").addEventListener("click", startSeo);
 $("#seoadd").addEventListener("click", addSeoUrl);
 $("#seourl").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addSeoUrl(); } });

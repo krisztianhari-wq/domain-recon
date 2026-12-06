@@ -208,6 +208,9 @@ How you work
 - waf_cdn_origin names the CDN/WAF in front of hosts and lists possible origin servers (shared certificate name,
   favicon, origin-like name). Origin candidates are leads for review, not proof, and the tool adds nothing to the scope;
   only call add_targets for one if its ownership is plausible.
+- routing_posture shows the RPKI / BGP state of the inventory's public IPs (prefix, origin AS, valid / invalid /
+  not-found / unknown, MOAS, more-specifics) from RIPEstat; no request reaches the target. RPKI-invalid is a real finding
+  (high); not-found is informational advice (create ROAs, often the provider's prefix); unknown is never a finding.
 - api_inventory merges what is known about public APIs per host (OpenAPI/GraphQL/OIDC/source map): endpoints, declared
   authentication, write operations without auth. The declaration is what the owner published; treat it as a lead.
 - supply_chain_map reads the home page of live web hosts (max 2 GETs, script files are not downloaded) and maps the
