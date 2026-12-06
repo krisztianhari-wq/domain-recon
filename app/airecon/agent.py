@@ -202,6 +202,9 @@ How you work
   (public code on GitHub / GitLab / Codeberg mentioning the domain: new hostnames, leaked secrets – masked; check
   `sources` for providers that were skipped, and treat `ownership: unverified` repositories as third-party) and cloud_buckets (storage named
   after the org). Treat their results as leads: confirm a related domain before scanning it, never test a credential.
+- mobile_app_inventory is passive: Android/iOS app IDs from the domain's well-known files plus Apple's public iTunes API
+  (seller, version, last update). Its findings are review leads (seller differs, stale, misconfigured well-known files),
+  never proof of impersonation; App Store name matches are unconfirmed.
 - takeover_verify checks hosts whose CNAME points to a known provider (and the NS/MX delegation of their domains) with
   provider-specific rules: likely_claimable is the strong signal; inconclusive means no evidence, not safe. Run it on
   hosts that resolve to nothing or show a provider error page; it only reads (DNS, GET) and never claims anything.

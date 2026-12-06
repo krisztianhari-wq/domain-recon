@@ -322,11 +322,12 @@ function renderCve(s) {
   }
 }
 
+let KT_ON = false;   // a szerveren elérhető-e a kemtrail (/api/version)
 let BD_ON = false;   // a szerveren be van-e állítva a Brandefense-csatoló (/api/version)
 
 async function startExt(kind) {   // bővített felderítés: related / code / cloud
   if (!current) return;
-  const kws = kind === "cloud" ? ($("#ext-kw").value || "").split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
+  const kws = ["cloud", "mobile"].includes(kind) ? ($("#ext-kw").value || "").split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
   try {
     const r = await fetch(`/api/scan/${current}/ext/${kind}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({keywords: kws})});
     if (!r.ok) { const e = await r.json().catch(() => ({})); alert(e.detail || t("err_start")); return; }
@@ -339,7 +340,8 @@ function renderExt(s) {
   $("#extcard").classList.toggle("hide", !passiveDone || s.status === "error" || (s.opts || {}).target_kind === "ip");
   const ext = s.ext || {};
   $("#ext-brandefense").classList.toggle("hide", !BD_ON);
-  ["related", "code", "cloud", "edge", "api", "supply", "brandefense"].forEach(k => {
+  $("#ext-kemtrail").classList.toggle("hide", !KT_ON);
+  ["related", "code", "cloud", "edge", "api", "supply", "mobile", "kemtrail", "brandefense"].forEach(k => {
     const run = (ext[k] || {}).status === "running";
     const b = $("#ext-" + k);
     b.disabled = run;
@@ -396,6 +398,23 @@ function renderExt(s) {
       + (sc.libs.length ? `<div class="extlist">${sc.libs.map(x => `<span class="tag">${esc(x.name)} ${esc(x.version)} · ${x.hosts_n}</span>`).join(" ")}</div>` : "")
       + `<p class="sub">${esc(sc.note)}</p>`;
   }
+  const mb = (ext.mobile || {}).result;
+  if (mb) {
+    const chip = x => `<span class="tag">${esc(x)}</span>`;
+    html += `<h3 class="exth">${esc(t("ext_mobile"))} · ${mb.android.length + mb.ios.length}</h3>`
+      + `<p class="sub">${esc(t("ext_mobile_sum", mb.android.length, mb.ios.length, mb.name_matches.length))}</p>`
+      + (mb.android.length || mb.ios.length ? `<div class="tablewrap"><table><tr><th>${esc(t("ext_mobile_android"))} / ${esc(t("ext_mobile_ios"))}</th><th>${esc(t("ext_hosts"))}</th><th>Store</th></tr>`
+        + mb.android.map(a => `<tr><td class="m">${chip("Android")} ${esc(a.package)}</td><td class="m">${a.domains.map(esc).join(", ")}</td>
+          <td class="m"><a href="${esc(a.play_url)}" target="_blank" rel="noopener noreferrer">Google Play</a> <span class="muted">${a.fingerprints.length} SHA-256</span></td></tr>`).join("")
+        + mb.ios.map(a => { const s = a.store; return `<tr><td class="m">${chip("iOS")} ${esc(a.bundle_id)} <span class="muted">${a.team_ids.map(esc).join(", ")}</span></td><td class="m">${a.domains.map(esc).join(", ")}</td>
+          <td class="m">${s ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name)}</a> · ${esc(s.seller)} · ${esc(s.version)} · ${esc((s.updated || "").slice(0, 10))}` : "—"}</td></tr>`; }).join("")
+        + "</table></div>" : `<p class="sub">${esc(t("ext_mobile_none"))}</p>`)
+      + (mb.findings.length ? `<p class="sub"><b>${esc(t("ext_mobile_review"))}</b></p>` + mb.findings.map(f => `<p class="sub"><span class="bdg ${SEVCLS[f.severity] || ""}">${esc(f.severity)}</span> ${esc(fl(f, "title"))} <span class="muted">${esc(f.where)}</span></p>`).join("") : "")
+      + (mb.name_matches.length ? `<div class="extlist">${mb.name_matches.map(m => `<span class="tag" title="${esc(t("ext_mobile_match") + ": " + m.keyword)}"><a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(m.name)}</a> · ${esc(m.seller)} · ${esc(t("ext_mobile_match"))}</span>`).join(" ")}</div>` : "")
+      + `<p class="sub">${esc(mb.note)}</p>`;
+  }
+  const kt = (ext.kemtrail || {}).result;
+  if (kt) html += `<h3 class="exth">${esc(t("ext_kemtrail"))}</h3><p class="sub">${esc(t("ext_kemtrail_sum", kt.scanned, kt.hosts_with_result))}</p><p class="sub">${esc(kt.note)}</p>`;
   const ed = (ext.edge || {}).result;
   if (ed) {
     html += `<h3 class="exth">${esc(t("ext_edge"))} · ${ed.edge_hosts}</h3>`
@@ -418,7 +437,7 @@ function renderExt(s) {
           + `<p class="sub">${esc(t("bd_by_type"))}: ${cnt(inc.by_type)}</p><p class="sub">${esc(t("bd_by_status"))}: ${cnt(inc.by_status)}</p>`
           + `<p class="sub">${esc(t("bd_inc_note"))}</p>`);
   }
-  ["related", "code", "cloud", "edge", "api", "supply", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
+  ["related", "code", "cloud", "edge", "api", "supply", "mobile", "kemtrail", "brandefense"].forEach(k => { if ((ext[k] || {}).status === "error") html += `<p class="note warn">${esc(t("ext_" + k))}: ${esc(ext[k].error || "error")}</p>`; });
   $("#extres").innerHTML = html;
 }
 
@@ -857,6 +876,14 @@ function tlsBlock(h) {
   return `<div class="kv"><b>${hu ? "TLS-posture" : "TLS posture"}:</b> ${rows.join("<br>")}</div>`;
 }
 
+function ktBlock(h) {   // KEMtrail (opcionális mély PQ) – a saját pq-mérés mellett
+  const ps = (h.kemtrail || {}).ports || [];
+  if (!ps.length) return "";
+  const rows = ps.map(x => `<span class="tag">${esc(String(x.port))}</span> <span class="bdg ${/^pq_/.test(x.kx_status) ? "good" : /classical_only/.test(x.kx_status) ? "warn" : ""}">${esc(x.kx_status.replace(/_/g, " "))}</span>`
+    + (x.negotiated ? ` <span class="tag">${esc(x.negotiated)}</span>` : "") + (x.findings.length ? ` <span class="muted">${x.findings.map(f => esc(f.id)).join(", ")}</span>` : ""));
+  return `<div class="kv"><b>${t("kt_title")}:</b> ${rows.join("<br>")}</div>`;
+}
+
 function pqBlock(pq) {
   // portonként egy sor: az első (443 előnyben) + pq.others
   const lang = L().startsWith("hu") ? "hu" : "en";
@@ -956,7 +983,7 @@ function renderDetail(h) {
   const vuln = (h.vuln && h.vuln.length) ? `<div class="kv"><b>${t("d_vuln")}:</b> ${h.vuln.map(v => `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}</span>`).join(" ")}</div>` : "";
   const cve = cveBlock(h);
   const svc = svcBlock(h);
-  const pq = (h.pq && h.pq.kex ? pqBlock(h.pq) : "") + tlsBlock(h);
+  const pq = (h.pq && h.pq.kex ? pqBlock(h.pq) : "") + ktBlock(h) + tlsBlock(h);
   const sans = (h.tls_sans && h.tls_sans.length) ? `<div class="kv"><b>${t("d_sans")}:</b> ${h.tls_sans.map(s => `<span class="tag san">${esc(s)}</span>`).join(" ")}</div>` : "";
 
   let portsTbl = "";
@@ -1058,7 +1085,7 @@ $("#cvego").addEventListener("click", startCve);
 $("#svcgo").addEventListener("click", startSvc);
 $("#discogo").addEventListener("click", startDisco);
 $("#lkgo").addEventListener("click", startLookalike);
-["related", "code", "cloud", "edge", "api", "supply", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
+["related", "code", "cloud", "edge", "api", "supply", "mobile", "kemtrail", "brandefense"].forEach(k => $("#ext-" + k).addEventListener("click", () => startExt(k)));
 $("#seogo").addEventListener("click", startSeo);
 $("#seoadd").addEventListener("click", addSeoUrl);
 $("#seourl").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addSeoUrl(); } });
@@ -1074,7 +1101,7 @@ applyStatic();
 function setHeaderH() { const h = document.querySelector("header.top"); if (h) document.documentElement.style.setProperty("--hh", h.offsetHeight + "px"); }
 setHeaderH();
 addEventListener("resize", setHeaderH);
-(async () => { try { const v = await (await fetch("/api/version", {cache: "no-store"})).json(); $("#ver").textContent = "v" + v.version + (v.build ? " · " + v.build : ""); BD_ON = !!v.brandefense; } catch (e) { /* no-op */ } })();
+(async () => { try { const v = await (await fetch("/api/version", {cache: "no-store"})).json(); $("#ver").textContent = "v" + v.version + (v.build ? " · " + v.build : ""); BD_ON = !!v.brandefense; KT_ON = !!v.kemtrail; } catch (e) { /* no-op */ } })();
 loadHistory();
 const h = location.hash.replace("#", "");
 if (/^([0-9a-f]{16}|ai-[0-9a-f]{10})$/.test(h)) openScan(h);

@@ -125,6 +125,15 @@ TOOLS = [
                     "sharing its certificates, and other domains in the inventory's TLS certificates. Related is not "
                     "owned: check (e.g. discover_subdomains, whois-like naming) before treating one as in scope.",
      "input_schema": _schema({"domain": {"type": "string"}})},
+    {"name": "mobile_app_inventory",
+     "description": "Passive mobile-app inventory of an in-scope domain: Android packages (assetlinks.json) and iOS "
+                    "team/bundle IDs (apple-app-site-association) from the domain's well-known files (a few GETs on the "
+                    "apex, www and live hosts), then Apple's public iTunes API for name, seller, version and last "
+                    "update. Optional `keywords` (organization name) add an App Store name search; those hits are "
+                    "'name match, unconfirmed' and never proof of ownership. Google Play pages are not read, no app "
+                    "is downloaded or decompiled. Findings are review leads (seller differs, not updated for 2+ years, "
+                    "well-known misconfiguration), never an assertion of impersonation.",
+     "input_schema": _schema({"domain": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}}})},
     {"name": "org_ip_lookup",
      "description": "Look up registered and BGP-announced IP ranges for a company name, ASN (AS1234) or domain "
                     "(RIPE, ARIN, RIPEstat, PeeringDB). Read-only: nothing is added to the inventory.",
@@ -553,6 +562,21 @@ async def _ext(ctx, kind, a):
     return {**res, "candidates": res["candidates"][:120]}
 
 
+async def _mobile(ctx, a):
+    n = normalize_target(a["domain"])
+    if not n or n[0] != "host":
+        return {"error": "invalid domain"}
+    own = {registrable(s) for s in ctx.scope.seeds} | set(ctx.scope.roots)
+    if registrable(n[1]) not in own:
+        return {"error": "domain is not a seed / registered domain of this run (scope)"}
+    kws = [str(k)[:40] for k in (a.get("keywords") or [])][:4]
+    res = await ctx.engine().run_ext("mobile", kws, n[1])
+    if not res or "error" in res:
+        return {"error": (res or {}).get("error", "failed")}
+    return {**res, "android": res["android"][:30], "ios": res["ios"][:30], "name_matches": res["name_matches"][:15],
+            "findings": res["findings"][:30]}
+
+
 async def _org_ip(ctx, a):
     r = await orgip.discover(a["query"])
     pref = r.get("prefixes") or []
@@ -868,7 +892,8 @@ _HANDLERS = {"inventory": _inventory, "host_details": _host_details, "discover_s
              "related_domains": lambda c, a: _ext(c, "related", a), "add_targets": _add_targets, "port_scan": _port_scan,
              "cve_check": _cve, "exposed_tools": _svc, "content_discovery": _disco,
              "coverage_matrix": _coverage, "scope_decision": _scope_decision, "tls_posture": _tls_posture,
-             "takeover_verify": _takeover, "waf_cdn_origin": _edge, "api_inventory": _api, "supply_chain_map": _supply}
+             "takeover_verify": _takeover, "waf_cdn_origin": _edge, "api_inventory": _api, "supply_chain_map": _supply,
+             "mobile_app_inventory": _mobile}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:

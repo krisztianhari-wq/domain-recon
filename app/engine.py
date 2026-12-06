@@ -42,6 +42,7 @@ from . import takeover
 from . import edge
 from . import apiinv
 from . import supply
+from . import kemtrail, mobileapps
 from . import sources
 from . import oidccheck, pin, vulncheck
 from .ports import EXPECTED_WEB, TLS_PORTS, resolve_profile, svc
@@ -809,6 +810,45 @@ class Engine:
         rows.sort(key=lambda r: (min((supply.SEV_RANK[f["severity"]] for f in r["findings"]), default=9), -r["third_parties"], r["host"]))
         return {**summ, "hosts": rows}
 
+    async def mobile_apps(self, keywords: list[str] | None = None, domain: str | None = None) -> dict:
+        """Mobilalkalmazás-leltár (`app/mobileapps.py`), csak passzív: a hatókörbeli domainek well-known fájljai
+        (SSRF-védett kliens) + az Apple iTunes API. APK/IPA nem töltődik le."""
+        base = extdisc._base(domain or self.domain)
+        brand = base.split(".")[0]
+        hosts = [h["host"] for h in self.db.hosts(self.id) if h.get("alive") and extdisc._base(h["host"]) == base]
+        doms = [base, "www." + base] + sorted(hosts, key=lambda x: (x.count("."), x))
+        async with pin.pinned_client(lambda ip: scannable(ip, self.allow_private), headers={"User-Agent": UA},
+                                     follow_redirects=False, verify=False) as client, \
+                httpx.AsyncClient(headers={"User-Agent": UA}, follow_redirects=False) as itunes:
+            return await mobileapps.collect(client, itunes, doms, [brand] + list(keywords or []), keywords, timeout=self.ftimeout)
+
+    async def kemtrail_scan(self, hosts: list[str] | None = None) -> dict:
+        """Opcionális mély PQ mód: a `kemtrail` futtatható (PATH / RECON_KEMTRAIL) az aktív fázisban nyitottnak talált
+        TLS-portokon; az eredmény a host `kemtrail` mezőjébe kerül a `pq` mellé. Nélküle: available=False."""
+        if not kemtrail.available():
+            return {"available": False, "scanned": 0, "results": {}}
+        only = set(hosts) if hosts is not None else None
+        tg: dict[str, str] = {}                       # "host:port" -> leltárhost
+        for h in self.db.hosts(self.id):
+            if only is not None and h["host"] not in only:
+                continue
+            ps = sorted({p["port"] for p in (h.get("ports") or [])
+                         if p.get("port") in TLS_PORTS or p.get("port") in pqscan.STARTTLS_PORTS}, key=lambda x: (x != 443, x))
+            for port in ps[:PQ_MAX_PORTS]:
+                a = kemtrail.target_arg(h["host"], port)
+                if a and len(tg) < kemtrail.MAX_TARGETS:
+                    tg[a] = h["host"]
+        res = await kemtrail.run(list(tg))
+        per: dict[str, list] = {}
+        for k, rec in res["results"].items():
+            if k in tg:
+                per.setdefault(tg[k], []).append(rec)
+        for h, recs in per.items():
+            self.db.update_host_fields(self.id, h, {"kemtrail": {"ports": recs}})
+        return {"available": res["available"], "scanned": len(tg), "hosts_with_result": len(per), "results": res["results"],
+                **({"error": res["error"]} if res.get("error") else {}),
+                "note": "KEMtrail (Nextron-Labs, Apache-2.0) külső eszköz; a leletei a saját PQ-mérés mellett értelmezendők. / External tool."}
+
     async def verify_takeover(self, hosts: list[str]) -> list[dict]:
         """Önálló takeover-ellenőrzés a megadott hostokra (AI Recon `takeover_verify`): DNS + egy GET a hosztra.
         Csak a CNAME-ja alapján ismert szolgáltatójú hostot értékel; az eredmény a host `takeover` mezőjébe is megy."""
@@ -911,7 +951,7 @@ class Engine:
             if fs:
                 self.db.update_host_fields(self.id, host, {field: fs})
 
-    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge", "api", "supply")
+    EXT_KINDS = ("cloud", "code", "related", "brandefense", "edge", "api", "supply", "mobile", "kemtrail")
 
     async def run_ext(self, kind: str, keywords: list[str] | None = None, domain: str | None = None) -> dict | None:
         """Bővített felderítés: cloud (felhő-tárhelyek) / code (GitHub-kódkeresés) / related (kapcsolódó domainek).
@@ -935,6 +975,14 @@ class Engine:
             elif kind == "supply":
                 res = await self.supply_chain()
                 res["hosts"] = res["hosts"][:80]
+            elif kind == "mobile":
+                res = await self.mobile_apps(keywords, domain)
+            elif kind == "kemtrail":
+                res = await self.kemtrail_scan()
+                if not res["available"]:
+                    res["error"] = "kemtrail not available"
+                else:
+                    res.pop("results", None)         # a részletek a hostok `kemtrail` mezőjében vannak
             elif kind == "brandefense":
                 # csak az eszközlista hostjai kerülnek a leltárba; az incidensekből csak darabszám marad
                 res = await brandefense.collect(base)

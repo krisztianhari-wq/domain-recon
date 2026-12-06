@@ -252,6 +252,8 @@ def _host_clean(h: dict) -> dict:
                            "key_exchange": x.get("kex"), "certificate": x.get("cert"),
                            **{k: x[k] for k in ("proto", "starttls", "browser", "ssh", "note", "advice") if x.get(k)}}
                           for x in _pq_ports(pq)]
+    if (h.get("kemtrail") or {}).get("ports"):
+        out["quantum_kemtrail"] = h["kemtrail"]["ports"]      # opcionális külső eszköz (KEMtrail), a `quantum` mellett
     if h.get("tls"):
         from . import tlsposture
         out["tls_posture"] = [tlsposture.compact(x) for x in tlsposture.tls_ports(h)]
@@ -292,6 +294,7 @@ def build_json(scan: dict, hosts: list[dict]) -> dict:
         "seo": scan.get("seo"),
         **({"supply_chain": {k: v for k, v in sc.items() if k != "hosts"}}
            if (sc := ((scan.get("ext") or {}).get("supply") or {}).get("result")) else {}),
+        **({"mobile_apps": mb} if (mb := ((scan.get("ext") or {}).get("mobile") or {}).get("result")) else {}),
         **({"ai_recon": scan["ai"]} if scan.get("ai") else {}),
         "hosts": [_host_clean(h) for h in hosts],
     }
@@ -341,6 +344,24 @@ def _supply_lines(sc: dict, en: bool) -> list[str]:
     return out
 
 
+def _mobile_lines(mb: dict, en: bool) -> list[str]:
+    """Mobilalkalmazás-leltár (passzív): app-hivatkozások a well-known fájlokból + Apple-adatok + review-jelzések."""
+    ios = []
+    for a in mb["ios"]:
+        s = a.get("store") or {}
+        ios.append(a["bundle_id"] + (f" ({s['name']}, {s['seller']}, v{s['version']}, {s['updated'][:10]})" if s else ""))
+    out = [("Mobile apps (passive: well-known files + Apple iTunes API)" if en else "Mobilalkalmazások (passzív: well-known fájlok + Apple iTunes API)")
+           + f": {len(mb['android'])} Android" + (": " + ", ".join(a["package"] for a in mb["android"][:15]) if mb["android"] else "")
+           + f"; {len(mb['ios'])} iOS" + (": " + ", ".join(ios[:15]) if ios else "")]
+    if mb.get("findings"):
+        out.append(("Mobile app review leads (not proof of anything): " if en else "Mobilalkalmazás review-jelzések (nem bizonyíték): ")
+                   + "; ".join(f"[{f['severity']}] {f['title_en'] if en else f['title']} – {f['where']}" for f in mb["findings"][:15]))
+    if mb.get("name_matches"):
+        out.append(("App Store name matches (unconfirmed): " if en else "App Store névegyezések (nem megerősített): ")
+                   + ", ".join(f"{m['name']} / {m['seller']}" for m in mb["name_matches"][:10]))
+    return out
+
+
 def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
     """Bővített felderítés szöveges sorai (MD/HTML/PDF közös forrás)."""
     ext = scan.get("ext") or {}
@@ -372,6 +393,13 @@ def _ext_lines(scan: dict, lang: str = "hu") -> list[str]:
     sc = (ext.get("supply") or {}).get("result")
     if sc:
         out.extend(_supply_lines(sc, en))
+    mb = (ext.get("mobile") or {}).get("result")
+    if mb:
+        out.extend(_mobile_lines(mb, en))
+    kt = (ext.get("kemtrail") or {}).get("result")
+    if kt:
+        out.append("Deep PQ (KEMtrail, external tool)" + f": {kt.get('scanned', 0)} " + ("targets" if en else "cél")
+                   + f", {kt.get('hosts_with_result', 0)} " + ("hosts with results" if en else "host eredménnyel"))
     e = (ext.get("edge") or {}).get("result")
     if e:
         out.append("CDN/WAF" + f" ({e['edge_hosts']}): " + (", ".join(f"{k} {v}" for k, v in e["providers"].items()) or "—")
