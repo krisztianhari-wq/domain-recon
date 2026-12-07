@@ -541,10 +541,15 @@ def _webapps(body: str, headers, out: list, prods: list | None = None):
 _OWA_BUILD = re.compile(r"/owa/auth/(\d+\.\d+\.\d+\.\d+)/")
 
 
-def _probe_exchange(status: int, body: str, out: list):
+def _probe_exchange(status: int, body: str, out: list, prods: list | None = None):
     if status != 200 or not re.search(r"(?i)/owa/auth/|Outlook Web App|Outlook on the web", body[:60000]):
         return
     m = _OWA_BUILD.search(body[:120000])
+    if m:      # Exchange SE = 15.2.2562+ ; a vulndb CPE-je a build-számot használja (CVE-2026-70279)
+        b = tuple(int(x) for x in m.group(1).split("."))
+        if b[:2] == (15, 2) and b[2] >= 2562:
+            _prod(prods, "microsoft", "exchange server subscription edition", m.group(1), method="fingerprint",
+                  source="OWA asset-útvonal")
     bld = f"; az asset-útvonal build-je: {m.group(1)} (a könyvtárnév elmaradhat a valódi buildtől)" if m else ""
     bld_en = f"; asset-path build: {m.group(1)} (the directory name can lag the real build)" if m else ""
     _pres(out, "exchange-owa-145693", "CVE-2026-145693", "medium",
@@ -556,7 +561,7 @@ def _probe_exchange(status: int, body: str, out: list):
           "apply Microsoft's mitigation" + bld_en)
 
 
-def _probe_vcenter(status: int, body: str, out: list):
+def _probe_vcenter(status: int, body: str, out: list, prods: list | None = None):
     if status == 200 and re.search(r"(?i)<title>\s*(?:ID_VC_Welcome|vSphere Client|VMware vCenter)", body[:60000]):
         _pres(out, "vcenter-123890", "CVE-2026-123890", "medium",
               "VMware vCenter észlelve — CVE-2026-123890 ellenőrizendő (VMDir auth bypass, KEV)",
@@ -567,7 +572,7 @@ def _probe_vcenter(status: int, body: str, out: list):
               "Broadcom security advisory (actively exploited, CISA KEV)")
 
 
-def _probe_geoserver(status: int, body: str, out: list):
+def _probe_geoserver(status: int, body: str, out: list, prods: list | None = None):
     if status == 200 and re.search(r"(?i)<title>[^<]*GeoServer|org\.geoserver\.web", body[:60000]):
         _pres(out, "geoserver-120705", "CVE-2026-120705, CVE-2026-129243", "medium",
               "GeoServer észlelve — CVE-2026-120705 / -129243 ellenőrizendő (KEV)",
@@ -578,7 +583,7 @@ def _probe_geoserver(status: int, body: str, out: list):
               "(XML injection, incorrect authorization; actively exploited, CISA KEV)")
 
 
-def _probe_axis(status: int, body: str, out: list):
+def _probe_axis(status: int, body: str, out: list, prods: list | None = None):
     if status == 200 and re.search(r"(?i)Welcome to Apache-Axis", body[:20000]):
         _pres(out, "axis-90436", "CVE-2026-90436", "low",
               "Önálló Apache Axis észlelve — CVE-2026-90436 ellenőrizendő (KEV)",
@@ -589,7 +594,7 @@ def _probe_axis(status: int, body: str, out: list):
               "Apache/Atlassian advisory (a separate rule covers the Confluence branch; actively exploited, CISA KEV)")
 
 
-def _probe_sap(status: int, body: str, out: list):
+def _probe_sap(status: int, body: str, out: list, prods: list | None = None):
     if status == 200 and re.search(r"(?i)SAP NetWeaver Portal|SAP Enterprise Portal|/irj/portalapps", body[:60000]):
         _pres(out, "sap-ep-42884", "CVE-2025-42884", "low",
               "SAP NetWeaver Enterprise Portal észlelve — CVE-2025-42884 ellenőrizendő",
@@ -604,17 +609,17 @@ _PATH_PROBES = (("/owa/auth/logon.aspx", _probe_exchange), ("/ui/", _probe_vcent
                 ("/geoserver/web/", _probe_geoserver), ("/axis/", _probe_axis), ("/irj/portal", _probe_sap))
 
 
-async def _path_probes(client, base: str, out: list, drupal: bool = False):
+async def _path_probes(client, base: str, out: list, drupal: bool = False, prods: list | None = None):
     """Célzott, olvasó GET-ek (egyszerre): a jelenlét-szabályok útvonalai + (csak ha a root Drupalt mutat) a /core/install.php
     elérhetősége. Az install.php-t csak lekérjük (GET, állapotot nem módosít); a találat az exponált telepítő."""
     async def one(path, fn):
         try:
             r = await client.get(base + path, timeout=8)
-            fn(int(r.status_code), (r.text or "")[:120000], out)
+            fn(int(r.status_code), (r.text or "")[:120000], out, prods)
         except Exception:  # noqa: BLE001
             pass
 
-    def inst(status, body, o):
+    def inst(status, body, o, _p=None):
         if status == 200 and _DRUPAL_INSTALL.search(body[:60000]):
             _pres(o, "drupal-installer-exposed", "—", "high",
                   "Drupal telepítő (/core/install.php) kívülről elérhető",
@@ -746,7 +751,7 @@ async def fingerprint_cves(client, host: str, ports: list[int] | None = None,
     except Exception:  # noqa: BLE001
         pass
     try:
-        await _path_probes(client, root_base, out, drupal)
+        await _path_probes(client, root_base, out, drupal, prods)
     except Exception:  # noqa: BLE001
         pass
     try:                                     # bővített ujjlenyomat (fingerprint.tech_detect): pontos verziójú termékek a vulndb-hez
@@ -878,6 +883,8 @@ CAVEATS = {
     "CVE-2023-42115": ("medium", "csak ha az EXTERNAL authenticator aktív", "only if the EXTERNAL authenticator is enabled"),
     "CVE-2026-123158": ("low", "CSAK Linux + musl libc + PAM nélkül érintett (jellemzően Alpine)",
                         "affected ONLY on Linux + musl libc without PAM (typically Alpine)"),
+    "CVE-2026-70279": ("medium", "az OWA asset-útvonal build-je elmaradhat a valódi buildtől – ellenőrizd az Exchange-ben (Get-ExchangeServer)",
+                       "the OWA asset-path build can lag the real build – verify on the Exchange server (Get-ExchangeServer)"),
     "CVE-2023-49105": ("high", "kihasználhatóság konfigfüggő (nincs beállított signing key)",
                        "exploitability config-dependent (unset signing key)"),
 }

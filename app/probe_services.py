@@ -397,6 +397,58 @@ async def _gpustack(client, origin, host=None):
               f"GPUStack {ver or '?'} elérhető (/version)", f"GPUStack {ver or '?'} reachable (/version)")
 
 
+# A felismert termék + verzió → vulndb-illesztés (a kézi küszöbökön túl az NVD-beli CVE-k is). Egy termék+verzió = EGY összevont
+# lelet (a legfontosabb 5 CVE: KEV, EPSS, CVSS szerint), különben egy régi Langflow/n8n/Grafana több száz sort adna.
+VULNDB_NAMES = {"Langflow": ("langflow", "langflow"), "n8n": ("n8n", "n8n"), "Open WebUI": ("openwebui", "open webui"),
+                "Flowise": ("flowiseai", "flowise"), "Grafana": ("grafana", "grafana"), "Cacti": ("cacti", "cacti"),
+                "Zabbix": ("zabbix", "zabbix"), "LiteLLM": ("litellm", "litellm"), "Portainer": ("portainer", "portainer"),
+                "Ollama": ("ollama", "ollama"), "Netdata": ("netdata", "netdata")}
+_SEVR = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def vulndb_findings(findings: list[dict]) -> list[dict]:
+    """Szinkron (sqlite): a `findings` termék+verzió párjaira a helyi vulndb CVE-i, termékenként egy összevont lelettel.
+    Verzió vagy vulndb nélkül üres. A kézi leletek CVE-it nem ismétli. Nem kihasználás, a verzió-egyezés nem bizonyít."""
+    from . import cvedb
+    out: list[dict] = []
+    try:
+        if not cvedb.available():
+            return out
+        have = {c.strip() for f in findings for c in re.split(r"[,\s]+", f.get("cve") or "") if c.strip()}
+        for f in findings:
+            names = VULNDB_NAMES.get(f.get("product"))
+            m = re.search(r"\d+(?:\.\d+){1,3}", f.get("version") or "")
+            if not names or not m or f["id"].startswith("svc-vulndb"):
+                continue
+            ver = m.group(0)
+            hits = [h for h in cvedb.match(names[0], names[1], ver, "", "fingerprint", "svc") if h["cve"] not in have]
+            if not hits:
+                continue
+            hits.sort(key=lambda h: (bool(h.get("kev")), h.get("epss") or 0, _SEVR.get(h["severity"], 0)), reverse=True)
+            kev = sum(1 for h in hits if h.get("kev"))
+            sev = max((h["severity"] for h in hits), key=lambda x: _SEVR.get(x, 0))
+            if not kev and sev == "critical":
+                sev = "high"      # a verzió-egyezés nem bizonyít kihasználhatóságot (auth/konfig kívülről nem látszik)
+            by = {}
+            for h in hits:
+                by[h["severity"]] = by.get(h["severity"], 0) + 1
+            cnt = ", ".join(f"{k} {v}" for k, v in sorted(by.items(), key=lambda kv: -_SEVR.get(kv[0], 0)))
+            top = ", ".join(h["cve"] for h in hits[:5])
+            prod = f["product"]
+            nf = (_f(f"svc-vulndb-{re.sub(r'[^a-z0-9]+', '-', prod.lower())}", sev, prod, ver,
+                          f"{prod} {ver} – {len(hits)} ismert CVE a vulndb szerint",
+                          f"{prod} {ver} – {len(hits)} known CVEs per the vulndb",
+                          f"{prod} {ver}: {len(hits)} CVE verzió-egyezéssel ({cnt}{f', KEV {kev}' if kev else ''}); fő: {top}. Frissíts a javított kiadásra; kihasználhatóság nem megerősített",
+                          f"{prod} {ver}: {len(hits)} CVEs by version match ({cnt}{f', KEV {kev}' if kev else ''}); top: {top}. Upgrade to a fixed release; exploitability not confirmed",
+                          cve=top))
+            nf["evidence"] = f"{prod} {ver}: {len(hits)} CVE verzió-egyezéssel ({cnt}{f', KEV {kev}' if kev else ''}); fő: {top}. Frissíts a javított kiadásra; kihasználhatóság nem megerősített"
+            nf["evidence_en"] = f"{prod} {ver}: {len(hits)} CVEs by version match ({cnt}{f', KEV {kev}' if kev else ''}); top: {top}. Upgrade to a fixed release; exploitability not confirmed"
+            out.append(nf)
+    except Exception:  # noqa: BLE001 – sérült/hiányzó vulndb: a kézi leletek maradnak
+        return []
+    return out
+
+
 # Reverse proxy mögötti (80/443 vagy a felderített web-port) telepítésekhez: minden detektor.
 DETECTOR_PAR = 4          # egy hoston egyszerre futó detektorok
 _WEB_DETECTORS = [_openwebui, _flowise, _langflow, _n8n, _grafana, _cacti, _zabbix, _ollama, _netdata, _prometheus, _portainer,
@@ -449,4 +501,6 @@ async def probe_host(client, host: str, ip: str, open_ports: list[int], timeout:
     ports = set(open_ports or [])
     await asyncio.gather(*(_lim(det, f"http://{ip}:{p}", host) for p, det in _PORT_DETECTORS.items() if p in ports and ip))
 
-    return list(found.values())
+    res = list(found.values())
+    res += await asyncio.to_thread(vulndb_findings, res)
+    return res
