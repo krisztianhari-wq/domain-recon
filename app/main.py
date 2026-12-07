@@ -260,7 +260,7 @@ async def vulndb_update():
         raise HTTPException(409 if "már fut" in str(e) else 502, str(e)[:200]) from e
 
 
-# induláskor: ha a vulndb hiányzik vagy 7 napnál régebbi, háttérszálon frissít (RECON_VULNDB_AUTO=0 kikapcsolja)
+# háttérszál: ha a vulndb hiányzik vagy 2 napnál régebbi, frissít; óránként újra ellenőriz (RECON_VULNDB_AUTO=0 kikapcsolja)
 app.router.add_event_handler("startup", cvedb.auto_update_in_background)
 # induláskor: a DNS-pinelés (SSRF-határ) önellenőrzése; hibánál a pinelt kérések tiltva maradnak, hangos naplóval
 app.router.add_event_handler("startup", pin.selftest)

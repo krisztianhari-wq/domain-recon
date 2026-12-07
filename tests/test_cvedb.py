@@ -324,6 +324,33 @@ class UpdateTest(_Tmp):
             self.assertIsNone(cvedb.auto_update_in_background())
         up.assert_not_called()
 
+    def test_needs_update_after_two_days(self):
+        import time
+        p = cvedb.export_path()
+        with open(p, "wb") as f:
+            f.write(b"x")
+        self.assertFalse(cvedb.needs_update())
+        old = time.time() - 2 * 24 * 3600 - 60
+        os.utime(p, (old, old))
+        self.assertTrue(cvedb.needs_update())
+
+    def test_auto_update_loops(self):
+        calls = []
+
+        def fake_sleep(_):
+            calls.append("s")
+            if len(calls) >= 2:
+                raise SystemExit
+
+        with mock.patch.dict(os.environ, {"RECON_VULNDB_AUTO": "1"}), mock.patch.object(cvedb, "needs_update", return_value=True), \
+                mock.patch.object(cvedb, "update") as up, mock.patch("time.sleep", fake_sleep), \
+                mock.patch("threading.Thread") as th:
+            cvedb.auto_update_in_background()
+            run = th.call_args.kwargs["target"]
+            with self.assertRaises(SystemExit):
+                run()
+        self.assertEqual(up.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

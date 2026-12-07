@@ -3,7 +3,7 @@
 A Visor (netaudit) `app/cvedb.py` módszere, a domain-recon leletformátumára igazítva:
 - Az export (`EXPORT_URL`, NVD + CISA KEV + FIRST EPSS, CPE-verziótartománnyal) helyben, a `RECON_DATA`
   könyvtárban van (`vulndb.sqlite`). Letöltés csak explicit lépésben: `update()` (CLI `vulndb update`,
-  `POST /api/vulndb-update`, induláskor háttérszálon, ha hiányzik vagy 7 napnál régebbi). Szkennelés közben
+  `POST /api/vulndb-update`, háttérszálon: hiányzik vagy 2 napnál régebbi, óránként ellenőrzi). Szkennelés közben
   ez a modul SOHA nem megy ki a hálózatra; kifelé csak a vulndb letöltése megy, a célpontról semmi.
 - Illesztés: CPE (vendor, product) + `CPE_ALIASES`, verziótartomány a `_version_key`-jel (`8.9p1` → 8, 9, p, 1).
   Verzió nélkül nincs találat; a verzió és tartomány nélküli NVD-sort („minden verzió”) kihagyjuk.
@@ -26,7 +26,8 @@ import zlib
 
 EXPORT_URL = "https://sadrobot.eu/vuln/export/vulndb.sqlite.gz"
 _UA = "domain-recon/1.0 (+https://sadrobot.eu/vuln/)"
-MAX_AGE = 7 * 24 * 3600                 # induláskor ennél régebbi exportot frissítünk
+MAX_AGE = 2 * 24 * 3600                 # ennél régebbi exportot frissítünk (induláskor és óránkénti ellenőrzéssel)
+CHECK_EVERY = 3600                      # a futó szerver ilyen gyakran nézi meg, kell-e frissíteni
 MAX_DOWNLOAD = 600 * 1024 * 1024        # tömörített export felső korlátja
 MAX_UNPACKED = 1024 * 1024 * 1024       # kicsomagolt felső korlát (gzip-bomba ellen)
 CHUNK = 1024 * 1024                     # letöltés és kibontás darabmérete (a memóriában egyszerre ennyi van)
@@ -165,16 +166,21 @@ def needs_update() -> bool:
 
 
 def auto_update_in_background() -> threading.Thread | None:
-    """Induláskor: ha hiányzik vagy 7 napnál régebbi, háttérszálon frissít (a szerver indulását nem tartja fel).
-    `RECON_VULNDB_AUTO=0` kikapcsolja (pl. offline gép). Hiba esetén a régi példány (vagy a tartalék szabályok) marad."""
-    if os.getenv("RECON_VULNDB_AUTO", "1").strip().lower() in ("0", "false", "no") or not needs_update():
+    """Induláskor háttérszálat indít: ha az export hiányzik vagy `MAX_AGE`-nél (2 nap) régebbi, frissít, majd a futó
+    szerver `CHECK_EVERY`-nként újra megnézi (hosszan futó szervert/asztali appot nem kell újraindítani).
+    `RECON_VULNDB_AUTO=0` kikapcsolja (pl. offline gép). Hiba esetén a régi példány (vagy a tartalék szabályok) marad,
+    a következő ellenőrzés újrapróbálja."""
+    if os.getenv("RECON_VULNDB_AUTO", "1").strip().lower() in ("0", "false", "no"):
         return None
 
     def run():
-        try:
-            update()
-        except Exception:  # noqa: BLE001 – a következő indulás vagy a kézi frissítés újrapróbálja
-            pass
+        while True:
+            try:
+                if needs_update():
+                    update()
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(CHECK_EVERY)
     t = threading.Thread(target=run, name="vulndb-update", daemon=True)
     t.start()
     return t
