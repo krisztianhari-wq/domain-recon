@@ -45,7 +45,7 @@ def _libsig(n: str) -> list:
 _RULES: list[tuple] = [
     # --- CMS / site-építők ---
     ("WordPress", "cms", None, [("g", r"(?i)^wordpress"), ("b", r"wp-content/|wp-includes/|wp-json")], [("g", r"(?i)wordpress " + _VER)]),
-    ("Drupal", "cms", None, [("g", r"(?i)^drupal"), ("h", "x-generator", r"(?i)drupal"), ("h", "x-drupal-cache", r".")],
+    ("Drupal", "cms", ("drupal", "drupal"), [("g", r"(?i)^drupal"), ("h", "x-generator", r"(?i)drupal"), ("h", "x-drupal-cache", r".")],
      [("g", r"(?i)drupal (\d+(?:\.\d+)*)"), ("h", "x-generator", r"(?i)drupal (\d+(?:\.\d+)*)")]),
     ("Joomla", "cms", None, [("g", r"(?i)^joomla"), ("b", r"/media/system/js/|/templates/[^/\"']+/css/template")], []),
     ("TYPO3", "cms", None, [("g", r"(?i)^typo3"), ("b", r"typo3conf/|typo3temp/")], []),

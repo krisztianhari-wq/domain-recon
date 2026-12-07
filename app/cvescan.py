@@ -417,6 +417,221 @@ def _appliances(body: str, headers, out: list, location: str = ""):
                       "workaround: disable IBE or restrict the interface (actively exploited, CISA KEV)", "fingerprint"))
 
 
+# ---------------- 2026-12-07: KEV-kör (Drupal, REDCap, jelenlét-csomag) ----------------
+# Csak a root válasz fejléce/törzse (hálózat nélkül) + célzott, olvasó GET-ek (`_path_probes`). A verziót csak ott
+# állítjuk, ahol nyilvános mintán igazolt forrásból olvasható: REDCap `/redcap_vX.Y.Z/` útvonal. A Drupal `?v=` értéke
+# a könyvtár saját verziója (pl. jquery.min.js?v=4.0.0), NEM a core-é; a /core/CHANGELOG.txt gyakran tiltott → a
+# Drupal, GeoServer, vCenter, Expressway, MiCollab, Roller, Exchange… jelenlét-alapú „ellenőrizendő" lelet, az
+# evidence a gyártói/vulndb-határokat sorolja. Kihasználás nincs, állapotot módosító kérés nincs.
+_DRUPAL_SIG = re.compile(r'(?i)<meta[^>]+name=["\']generator["\'][^>]*content=["\']Drupal\s*(\d+)|/core/misc/drupal(?:\.init)?\.js|'
+                         r'/core/(?:assets|themes|modules)/|drupalSettings')
+_DRUPAL_FULLVER = re.compile(r'(?i)generator["\'][^>]*content=["\']Drupal\s+(\d+\.\d+\.\d+)')
+_DRUPAL_INSTALL = re.compile(r"(?i)<title>[^<]*(Choose language|Select an installation profile|Set up database|Verify requirements)[^<]*\|\s*Drupal")
+_REDCAP_RE = re.compile(r"/redcap_v(\d+)\.(\d+)\.(\d+)/")
+_REDCAP_RANGES = (((13, 3, 0), (16, 0, 49)), ((16, 1, 0), (17, 3, 10)), ((17, 4, 0), (17, 4, 4)))
+_HFS_VER = re.compile(r"(?i)^HFS[ /](\d+\.\d+\.\d+)")
+
+
+def _pres(out: list, id_, cves: str, sev, t_hu, t_en, ev_hu, ev_en):
+    out.append(_f(id_, cves, sev, t_hu, t_en, ev_hu, ev_en, "fingerprint"))
+
+
+def _drupal(body: str, out: list, headers=None):
+    """Drupal core CVE-2026-132165 / -136716 (installer reinstall / takeover, KEV). Pontos core-verziót a HTML nem ad
+    (generator: csak főverzió) → jelenlét-alapú. Teljes x.y.z generatornál a `fingerprint.tech_detect` → vulndb dönt."""
+    b = body[:60000]
+    try:
+        xg = headers.get("x-generator", "") or "" if headers is not None else ""
+    except Exception:  # noqa: BLE001
+        xg = ""
+    if not (_DRUPAL_SIG.search(b) or re.search(r"(?i)drupal", xg)) or _DRUPAL_FULLVER.search(b) \
+            or re.search(r"(?i)drupal\s+\d+\.\d+\.\d+", xg):
+        return False
+    _pres(out, "drupal-installer-132165", "CVE-2026-132165, CVE-2026-136716", "medium",
+          "Drupal core észlelve — CVE-2026-132165 / -136716 ellenőrizendő (KEV)",
+          "Drupal core detected — verify CVE-2026-132165 / -136716 (KEV)",
+          "Drupal oldal; a core pontos verziója kívülről nem olvasható (az asset ?v= a könyvtár verziója). Javítva: "
+          "10.6.22 / 11.3.22 / 11.4.13 (CVE-2026-132165) és 10.6.23 / 11.3.23 / 11.4.14 (CVE-2026-136716); a régebbi "
+          "ágak érintettek (aktívan kihasználva, CISA KEV)",
+          "Drupal site; the exact core version is not readable externally (the asset ?v= is the library version). Fixed: "
+          "10.6.22 / 11.3.22 / 11.4.13 (CVE-2026-132165) and 10.6.23 / 11.3.23 / 11.4.14 (CVE-2026-136716); older "
+          "branches are affected (actively exploited, CISA KEV)")
+    return True
+
+
+def _redcap(body: str, out: list, prods: list | None):
+    """REDCap CVE-2026-90817 (unauth kódinjekció). Verzió a `/redcap_vX.Y.Z/` erőforrás-útvonalból (nyilvános mintán igazolt)."""
+    m = _REDCAP_RE.search(body[:120000])
+    if not m:
+        return
+    ver = tuple(int(x) for x in m.groups())
+    vs = ".".join(map(str, ver))
+    _prod(prods, "vanderbilt", "redcap", vs, method="fingerprint", source="/redcap_vX.Y.Z/ útvonal")
+    if any(lo <= ver <= hi for lo, hi in _REDCAP_RANGES):
+        _pres(out, "redcap-code-injection", "CVE-2026-90817", "critical",
+              "REDCap hitelesítés nélküli kódinjekció", "REDCap unauthenticated code injection",
+              f"REDCap {vs} — érintett: 13.3.0–16.0.49, 16.1.0–17.3.10, 17.4.0–17.4.4 (aktívan kihasználva, CISA KEV)",
+              f"REDCap {vs} — affected: 13.3.0–16.0.49, 16.1.0–17.3.10, 17.4.0–17.4.4 (actively exploited, CISA KEV)")
+
+
+def _webapps(body: str, headers, out: list, prods: list | None = None):
+    """Root-válasz alapú jelenlét-szabályok (Cisco Expressway, MiCollab, Roller, HFS, Xen Orchestra, MONAI Label)."""
+    b = (body or "")[:60000]
+
+    def hv(k):
+        try:
+            return headers.get(k, "") or ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    if re.search(r"(?i)<title>[^<]*Cisco (?:Expressway|TelePresence Video Communication Server)", b):
+        _pres(out, "expressway-76466", "CVE-2026-76466", "medium",
+              "Cisco Expressway észlelve — CVE-2026-76466 ellenőrizendő",
+              "Cisco Expressway detected — verify CVE-2026-76466",
+              "Cisco Expressway/VCS webfelület; a verzió hitelesítés nélkül nem olvasható. Beégetett hitelesítő adat "
+              "(Cisco advisory cisco-sa-vcs-static-cred-hr7EWZ8t; aktívan kihasználva, CISA KEV) – a javított kiadást a Cisco advisory-ból ellenőrizd",
+              "Cisco Expressway/VCS web interface; the version is not readable without authentication. Hard-coded credential "
+              "(Cisco advisory cisco-sa-vcs-static-cred-hr7EWZ8t; actively exploited, CISA KEV) – check the fixed release in the Cisco advisory")
+    if re.search(r"(?i)<title>[^<]*MiCollab", b):
+        _pres(out, "micollab-awv", "CVE-2026-133303, CVE-2026-133323, CVE-2026-133324, CVE-2026-133275, CVE-2026-133311", "medium",
+              "Mitel MiCollab észlelve — 5 KEV-CVE ellenőrizendő (AWV)",
+              "Mitel MiCollab detected — verify 5 KEV CVEs (AWV)",
+              "MiCollab felület; a verzió hitelesítés nélkül nem olvasható. Érintett: 10.3.0.18 és korábbi "
+              "(MISA-2026-0012; CVE-2026-133303/-133323 CVSS 9,8; aktívan kihasználva, CISA KEV)",
+              "MiCollab interface; the version is not readable without authentication. Affected: 10.3.0.18 and earlier "
+              "(MISA-2026-0012; CVE-2026-133303/-133323 CVSS 9.8; actively exploited, CISA KEV)")
+    if re.search(r"(?i)Powered by\s+(?:<[^>]+>\s*)*Apache Roller", b):
+        _pres(out, "roller-129448", "CVE-2026-129448", "medium",
+              "Apache Roller észlelve — CVE-2026-129448 ellenőrizendő (XML-RPC deszerializáció, KEV)",
+              "Apache Roller detected — verify CVE-2026-129448 (XML-RPC deserialization, KEV)",
+              "Apache Roller blog (lábléc); az érintett/javított kiadást az Apache Roller advisory szerint ellenőrizd, az XML-RPC "
+              "végpontot nem hívjuk (aktívan kihasználva, CISA KEV)",
+              "Apache Roller blog (footer); check the affected/fixed releases in the Apache Roller advisory, the XML-RPC "
+              "endpoint is not called (actively exploited, CISA KEV)")
+    srv = hv("server")
+    mh = _HFS_VER.search(srv)
+    if mh or (re.search(r"(?i)<title>\s*HFS\b", b) and "/~/" in b):
+        vs = mh.group(1) if mh else ""
+        if vs:
+            _prod(prods, "rejetto", "http file server", vs, method="fingerprint", source="Server fejléc")
+        if not vs or (3, 0, 0) <= tuple(int(x) for x in vs.split(".")) <= (3, 2, 1):
+            _pres(out, "hfs-61500", "CVE-2026-61500", "high" if vs else "medium",
+                  "Rejetto HFS — CVE-2026-61500 (gyenge PRNG, süti-kulcs; KEV)" + ("" if vs else " ellenőrizendő"),
+                  "Rejetto HFS — CVE-2026-61500 (weak PRNG, cookie key; KEV)" + ("" if vs else " verify"),
+                  f"Rejetto HFS {vs or '(verzió nem olvasható)'} — érintett: 3.0.0–3.2.1 (aktívan kihasználva, CISA KEV)",
+                  f"Rejetto HFS {vs or '(version unreadable)'} — affected: 3.0.0–3.2.1 (actively exploited, CISA KEV)")
+    if re.search(r"(?i)<title>[^<]*Xen Orchestra", b):
+        _pres(out, "xo-133469", "CVE-2026-133469", "medium",
+              "Xen Orchestra észlelve — CVE-2026-133469 ellenőrizendő (auth bypass, KEV)",
+              "Xen Orchestra detected — verify CVE-2026-133469 (auth bypass, KEV)",
+              "Xen Orchestra felület; a verzió hitelesítés nélkül nem olvasható. Érintett: xo-web < 6.9.2 és 6.10.0–6.10.1; "
+              "xo-server < 5.211.2 és 5.213.0–5.213.1 (aktívan kihasználva, CISA KEV)",
+              "Xen Orchestra interface; the version is not readable without authentication. Affected: xo-web < 6.9.2 and 6.10.0–6.10.1; "
+              "xo-server < 5.211.2 and 5.213.0–5.213.1 (actively exploited, CISA KEV)")
+    if re.search(r"(?i)<title>[^<]*MONAI\s?Label", b):
+        _pres(out, "monai-133968", "CVE-2026-133968", "medium",
+              "MONAI Label észlelve — CVE-2026-133968 ellenőrizendő (path traversal, KEV)",
+              "MONAI Label detected — verify CVE-2026-133968 (path traversal, KEV)",
+              "MONAI Label API-felület; a javított kiadást a GitHub advisory (GHSA-qc22-rmgc-vg94) szerint ellenőrizd "
+              "(aktívan kihasználva, CISA KEV)",
+              "MONAI Label API surface; check the fixed release in the GitHub advisory (GHSA-qc22-rmgc-vg94) "
+              "(actively exploited, CISA KEV)")
+
+
+_OWA_BUILD = re.compile(r"/owa/auth/(\d+\.\d+\.\d+\.\d+)/")
+
+
+def _probe_exchange(status: int, body: str, out: list):
+    if status != 200 or not re.search(r"(?i)/owa/auth/|Outlook Web App|Outlook on the web", body[:60000]):
+        return
+    m = _OWA_BUILD.search(body[:120000])
+    bld = f"; az asset-útvonal build-je: {m.group(1)} (a könyvtárnév elmaradhat a valódi buildtől)" if m else ""
+    bld_en = f"; asset-path build: {m.group(1)} (the directory name can lag the real build)" if m else ""
+    _pres(out, "exchange-owa-145693", "CVE-2026-145693", "medium",
+          "Exchange OWA észlelve — CVE-2026-145693 ellenőrizendő (0-day, KEV)",
+          "Exchange OWA detected — verify CVE-2026-145693 (0-day, KEV)",
+          "Exchange Outlook Web Access bejelentkező oldal; tárolt XSS, aktívan kihasználva (CISA KEV). Javítás a felvételkor "
+          "nincs, a Microsoft mitigációját alkalmazd" + bld,
+          "Exchange Outlook Web Access login page; stored XSS, actively exploited (CISA KEV). No patch at listing time, "
+          "apply Microsoft's mitigation" + bld_en)
+
+
+def _probe_vcenter(status: int, body: str, out: list):
+    if status == 200 and re.search(r"(?i)<title>\s*(?:ID_VC_Welcome|vSphere Client|VMware vCenter)", body[:60000]):
+        _pres(out, "vcenter-123890", "CVE-2026-123890", "medium",
+              "VMware vCenter észlelve — CVE-2026-123890 ellenőrizendő (VMDir auth bypass, KEV)",
+              "VMware vCenter detected — verify CVE-2026-123890 (VMDir auth bypass, KEV)",
+              "vCenter /ui/ bejelentkező lap; a build hitelesítés nélkül nem olvasható – a javított kiadást a Broadcom "
+              "biztonsági közleménye szerint ellenőrizd (aktívan kihasználva, CISA KEV)",
+              "vCenter /ui/ login page; the build is not readable without authentication – check the fixed release in the "
+              "Broadcom security advisory (actively exploited, CISA KEV)")
+
+
+def _probe_geoserver(status: int, body: str, out: list):
+    if status == 200 and re.search(r"(?i)<title>[^<]*GeoServer|org\.geoserver\.web", body[:60000]):
+        _pres(out, "geoserver-120705", "CVE-2026-120705, CVE-2026-129243", "medium",
+              "GeoServer észlelve — CVE-2026-120705 / -129243 ellenőrizendő (KEV)",
+              "GeoServer detected — verify CVE-2026-120705 / -129243 (KEV)",
+              "GeoServer webfelület; az újabb kiadások a verziót hitelesítés nélkül elrejtik. Javítva: 2.27.7 / 2.28.6 / 3.0.2 "
+              "(XML-injekció, hibás jogosultság-ellenőrzés; aktívan kihasználva, CISA KEV)",
+              "GeoServer web interface; newer releases hide the version without authentication. Fixed: 2.27.7 / 2.28.6 / 3.0.2 "
+              "(XML injection, incorrect authorization; actively exploited, CISA KEV)")
+
+
+def _probe_axis(status: int, body: str, out: list):
+    if status == 200 and re.search(r"(?i)Welcome to Apache-Axis", body[:20000]):
+        _pres(out, "axis-90436", "CVE-2026-90436", "low",
+              "Önálló Apache Axis észlelve — CVE-2026-90436 ellenőrizendő (KEV)",
+              "Standalone Apache Axis detected — verify CVE-2026-90436 (KEV)",
+              "Apache Axis kezdőlap (/axis/); a verzió kívülről nem olvasható, az érintett kiadásokat az Apache/Atlassian "
+              "közlemény szerint ellenőrizd (a Confluence-ágon külön szabály van; aktívan kihasználva, CISA KEV)",
+              "Apache Axis welcome page (/axis/); the version is not readable externally, check the affected releases in the "
+              "Apache/Atlassian advisory (a separate rule covers the Confluence branch; actively exploited, CISA KEV)")
+
+
+def _probe_sap(status: int, body: str, out: list):
+    if status == 200 and re.search(r"(?i)SAP NetWeaver Portal|SAP Enterprise Portal|/irj/portalapps", body[:60000]):
+        _pres(out, "sap-ep-42884", "CVE-2025-42884", "low",
+              "SAP NetWeaver Enterprise Portal észlelve — CVE-2025-42884 ellenőrizendő",
+              "SAP NetWeaver Enterprise Portal detected — verify CVE-2025-42884",
+              "SAP Enterprise Portal (/irj/portal); a kiadás kívülről nem olvasható, a javítást az SAP biztonsági jegyzet szerint ellenőrizd "
+              "(CVSS 6,5; CISA KEV)",
+              "SAP Enterprise Portal (/irj/portal); the release is not readable externally, check the fix in the SAP security note "
+              "(CVSS 6.5; CISA KEV)")
+
+
+_PATH_PROBES = (("/owa/auth/logon.aspx", _probe_exchange), ("/ui/", _probe_vcenter),
+                ("/geoserver/web/", _probe_geoserver), ("/axis/", _probe_axis), ("/irj/portal", _probe_sap))
+
+
+async def _path_probes(client, base: str, out: list, drupal: bool = False):
+    """Célzott, olvasó GET-ek (egyszerre): a jelenlét-szabályok útvonalai + (csak ha a root Drupalt mutat) a /core/install.php
+    elérhetősége. Az install.php-t csak lekérjük (GET, állapotot nem módosít); a találat az exponált telepítő."""
+    async def one(path, fn):
+        try:
+            r = await client.get(base + path, timeout=8)
+            fn(int(r.status_code), (r.text or "")[:120000], out)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def inst(status, body, o):
+        if status == 200 and _DRUPAL_INSTALL.search(body[:60000]):
+            _pres(o, "drupal-installer-exposed", "—", "high",
+                  "Drupal telepítő (/core/install.php) kívülről elérhető",
+                  "Drupal installer (/core/install.php) reachable from outside",
+                  "A /core/install.php telepítő-lépést ad (nem 'már telepítve'); a CVE-2026-136716 (installer takeover, aktívan "
+                  "kihasználva, CISA KEV) feltétele az exponált telepítő – a kérés csak GET, nem léptünk tovább",
+                  "/core/install.php serves an installer step (not 'already installed'); CVE-2026-136716 (installer takeover, actively "
+                  "exploited, CISA KEV) requires an exposed installer – the request was GET only, we did not proceed")
+
+    import asyncio
+    jobs = [one(p, f) for p, f in _PATH_PROBES]
+    if drupal:
+        jobs.append(one("/core/install.php", inst))
+    await asyncio.gather(*jobs)
+
+
+
 async def _owncloud(client, base: str, out: list, prods: list | None = None):
     """ownCloud core CVE-2023-49105 (WebDAV auth-bypass). Verzió a /status.php unauth JSON-ból.
     A Nextcloud külön termék (azonos /status.php szerkezet), ezért kizárjuk."""
@@ -521,6 +736,17 @@ async def fingerprint_cves(client, host: str, ports: list[int] | None = None,
         pass
     try:
         _appliances(body, headers, out, location)   # appliance-ek, jelenlét-alapú
+    except Exception:  # noqa: BLE001
+        pass
+    drupal = False
+    try:                                     # KEV-kör (2026-12): Drupal / REDCap / jelenlét-csomag a root válaszból
+        drupal = _drupal(body, out, headers) or bool(_DRUPAL_SIG.search(body[:60000]))
+        _redcap(body, out, prods)
+        _webapps(body, headers, out, prods)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        await _path_probes(client, root_base, out, drupal)
     except Exception:  # noqa: BLE001
         pass
     try:                                     # bővített ujjlenyomat (fingerprint.tech_detect): pontos verziójú termékek a vulndb-hez
@@ -634,7 +860,10 @@ def banner_cves(ports: list, prods: list | None = None) -> list:
 # (3) a verzió-alapú kézi lelet akkor esik ki, ha a vulndb-ben van CPE-sor a CVE-jére a ténylegesen illesztett
 # termék(ek)re (akkor a vulndb dönt); NVD-résnél (friss, még CPE nélküli CVE) vagy nem illesztett terméknél (pl.
 # SharePoint-build) marad. Ugyanaz a CVE egyszer szerepel, a vulndb-találat az elsődleges.
-PRESENCE_IDS = {"erlang-ssh-rce", "ivanti-ics-104935", "netscaler-88771", "fortimail-104286", "java4shell-hint"}
+PRESENCE_IDS = {"erlang-ssh-rce", "ivanti-ics-104935", "netscaler-88771", "fortimail-104286", "java4shell-hint",
+                "drupal-installer-132165", "exchange-owa-145693", "vcenter-123890", "geoserver-120705",
+                "expressway-76466", "micollab-awv", "roller-129448", "hfs-61500", "xo-133469", "monai-133968", "axis-90436",
+                "sap-ep-42884"}
 
 # Kívülről nem látható feltételhez kötött CVE-k (a kézi szabályok tudása): a vulndb-találat súlyossága legfeljebb
 # ennyi, és a bizonyíték kimondja a feltételt. (max_severity vagy None, HU, EN)
