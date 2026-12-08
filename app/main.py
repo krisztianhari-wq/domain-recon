@@ -88,6 +88,21 @@ def norm_email(v) -> str | None:
     return v[:254] if "@" in v else None
 
 
+_LIVE_ST = ("queued", "running")
+
+
+def audit(request: Request, action: str, target: str, domain: str | None = None, fmt: str | None = None) -> None:
+    """Hozzáférési napló (ki mit nyitott meg); hibája sosem töri el a kérést."""
+    try:
+        db.log_access(getattr(request.state, "started_by", None), action, target, domain, fmt)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _fmt(kind: str, focus: str = "full", cve: str = "") -> str:
+    return kind + (f":{focus}" if focus and focus != "full" else "") + (f":{cve}" if cve else "")
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
     request.state.started_by = None
@@ -232,6 +247,7 @@ async def report_page(request: Request):
     lang = q.get("lang", "hu")
     focus = q.get("focus", "full")
     cve = q.get("cve", "")[:40]
+    audit(request, "report", sid, s.get("domain"), _fmt("html", focus[:12], cve))
     return Response(report.build_html(s, db.hosts(sid), lang=lang, focus=focus, cve=cve),
                     media_type="text/html; charset=utf-8", headers=_NOCACHE)
 
@@ -726,10 +742,13 @@ async def api_scans():
 
 
 @app.get("/api/scan/{scan_id}")
-async def api_scan_get(scan_id: str):
+async def api_scan_get(scan_id: str, request: Request):
     s = db.get_scan(scan_id)
     if not s:
         raise HTTPException(404, "Nincs ilyen vizsgálat.")
+    # a futó vizsgálat pollozása nem „megnyitás”: csak lezárt állapotnál naplózunk (a 10 perces összevonás a többit viszi)
+    if not any(v in _LIVE_ST for k, v in s.items() if k == "status" or k.endswith("_status")):
+        audit(request, "view", scan_id, s.get("domain"))
     s["hosts"] = db.hosts(scan_id)
     s["now"] = int(time.time())
     return JSONResponse(s)
@@ -744,33 +763,36 @@ async def api_scan_cancel(scan_id: str):
 
 
 @app.delete("/api/scan/{scan_id}")
-async def api_scan_delete(scan_id: str):
-    if not db.get_scan(scan_id):
+async def api_scan_delete(scan_id: str, request: Request):
+    s0 = db.get_scan(scan_id)
+    if not s0:
         raise HTTPException(404, "Nincs ilyen vizsgálat.")
+    audit(request, "delete", scan_id, s0.get("domain"))
     engine.cancel_scan(scan_id)
     db.delete_scan(scan_id)
     return {"deleted": True}
 
 
-def _scan_for_export(scan_id: str):
+def _scan_for_export(scan_id: str, request: Request, fmt: str):
     s = db.get_scan(scan_id)
     if not s:
         raise HTTPException(404, "Nincs ilyen vizsgálat.")
+    audit(request, "download", scan_id, s.get("domain"), fmt)
     s["version"], s["build"] = __version__, BUILD
     return _attach_ai(s), db.hosts(scan_id)
 
 
 @app.get("/api/export/{scan_id}.json")
-async def api_export_json(scan_id: str):
-    s, hosts = _scan_for_export(scan_id)
+async def api_export_json(scan_id: str, request: Request):
+    s, hosts = _scan_for_export(scan_id, request, "json")
     data = json.dumps(report.build_json(s, hosts), ensure_ascii=False, indent=2)
     return Response(data, media_type="application/json",
                     headers={"Content-Disposition": f'attachment; filename="recon_{s["domain"]}_{scan_id}.json"'})
 
 
 @app.get("/api/export/{scan_id}.md")
-async def api_export_md(scan_id: str):
-    s, hosts = _scan_for_export(scan_id)
+async def api_export_md(scan_id: str, request: Request):
+    s, hosts = _scan_for_export(scan_id, request, "md")
     data = report.build_markdown(s, hosts)
     return Response(data, media_type="text/markdown; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="recon_{s["domain"]}_{scan_id}.md"'})
@@ -778,11 +800,11 @@ async def api_export_md(scan_id: str):
 
 @app.get("/api/export/{scan_id}.pdf")
 async def api_export_pdf(scan_id: str, request: Request):
-    s, hosts = _scan_for_export(scan_id)
     q = request.query_params
     lang = q.get("lang", "hu")
     focus = q.get("focus", "full")
     cve = q.get("cve", "")[:40]
+    s, hosts = _scan_for_export(scan_id, request, _fmt("pdf", focus[:12], cve))
     data = report.build_pdf(s, hosts, lang=lang, focus=focus, cve=cve)
     suffix = (f"_{focus}" if focus != "full" else "") + (f"_{cve}" if cve else "")
     return Response(data, media_type="application/pdf",
@@ -790,8 +812,8 @@ async def api_export_pdf(scan_id: str, request: Request):
 
 
 @app.get("/api/export/{scan_id}.xlsx")
-async def api_export_xlsx(scan_id: str):
-    s, hosts = _scan_for_export(scan_id)
+async def api_export_xlsx(scan_id: str, request: Request):
+    s, hosts = _scan_for_export(scan_id, request, "xlsx")
     data = report.build_xlsx(s, hosts)
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="recon_{s["domain"]}_{scan_id}.xlsx"'})
@@ -806,8 +828,8 @@ def _csv_safe(v) -> str:
 
 
 @app.get("/api/export/{scan_id}.csv")
-async def api_export_csv(scan_id: str):
-    s, hosts = _scan_for_export(scan_id)
+async def api_export_csv(scan_id: str, request: Request):
+    s, hosts = _scan_for_export(scan_id, request, "csv")
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["# domain-recon", s["domain"], scan_id, time.strftime("%Y-%m-%d %H:%M", time.localtime(s["created"]))])

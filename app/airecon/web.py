@@ -7,6 +7,7 @@ ANTHROPIC_API_KEY_FILE (Docker secret) – ha nincs, a felület ezt jelzi, indí
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 
@@ -44,6 +45,16 @@ def make_router(db) -> APIRouter:
             tasks.pop(k, None)
             agents.pop(k, None)
         return list(tasks)
+
+    def _audit(request: Request, action: str, run_id: str, run: dict) -> None:
+        """Hozzáférési napló; a cél domainje a futás első seedje."""
+        try:
+            seeds = run.get("seeds")
+            if isinstance(seeds, str):
+                seeds = json.loads(seeds)
+            db.log_access(getattr(request.state, "started_by", None), action, run_id, ", ".join(seeds or [])[:200])
+        except Exception:  # noqa: BLE001
+            pass
 
     def _run_or_404(run_id: str) -> dict:
         run = store.get_run(run_id) if _RUN_ID.match(run_id or "") else None
@@ -121,8 +132,10 @@ def make_router(db) -> APIRouter:
                 | counts(x["id"]) for x in store.recent_runs()]
 
     @r.get("/run/{run_id}")
-    async def run_detail(run_id: str):
+    async def run_detail(run_id: str, request: Request):
         run = _run_or_404(run_id)
+        if not run["live"]:          # a futó futás pollozása nem „megnyitás”
+            _audit(request, "view", run_id, run)
         # a Találatok mérő ugyanazzal az IP-szintű összevonással számol, mint a „N critical” jelvény
         run["sev_counts"] = ipgroup.severity_counts(
             db.hosts(run_id), [e["payload"] for e in store.events(run_id) if e["kind"] == "finding"], rtools._findings)
@@ -161,18 +174,19 @@ def make_router(db) -> APIRouter:
         return {"ok": True}
 
     @r.post("/run/{run_id}/hide")
-    async def hide_run(run_id: str, hidden: bool = True):
+    async def hide_run(run_id: str, request: Request, hidden: bool = True):
         """Küldetésnapló: csempe elrejtése / visszahozása (szerveroldali jelző, minden eszközön érvényes)."""
-        _run_or_404(run_id)
+        _audit(request, "hide" if hidden else "unhide", run_id, _run_or_404(run_id))
         store.update_run(run_id, hidden=1 if hidden else 0)
         return {"ok": True, "hidden": hidden}
 
     @r.delete("/run/{run_id}")
-    async def delete_run(run_id: str):
+    async def delete_run(run_id: str, request: Request):
         """Végleges törlés: futás + napló + a hozzá tartozó leltár. Futó vizsgálat nem törölhető."""
         run = _run_or_404(run_id)
         if run["live"]:
             raise HTTPException(409, "run is in progress")
+        _audit(request, "delete", run_id, run)
         store.delete_run(run_id)
         if run.get("scan_id") and db.get_scan(run["scan_id"]):
             db.delete_scan(run["scan_id"])

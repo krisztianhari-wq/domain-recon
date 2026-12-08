@@ -62,7 +62,20 @@ CREATE TABLE IF NOT EXISTS results(
   PRIMARY KEY (scan_id, host)
 );
 CREATE INDEX IF NOT EXISTS results_scan ON results(scan_id);
+CREATE TABLE IF NOT EXISTS access_log(       -- csak hozzáfűzhető: ki mit nyitott meg / töltött le (törlés csak a megőrzési idő után)
+  id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts     INTEGER NOT NULL,
+  email  TEXT NOT NULL,
+  action TEXT NOT NULL,             -- view | report | download | hide | unhide | delete
+  target TEXT NOT NULL,             -- scan- vagy AI-futás azonosító
+  domain TEXT,
+  format TEXT
+);
+CREATE INDEX IF NOT EXISTS access_log_ts ON access_log(ts);
 """
+
+ACCESS_DEDUP = 600                   # azonos (felhasználó, művelet, cél, formátum) 10 percen belül egy sor
+ACCESS_KEEP = 365 * 86400
 
 
 class DB:
@@ -77,6 +90,8 @@ class DB:
         self._cx.executescript(SCHEMA)
         self._migrate()
         self._cx.commit()
+        self._last_prune = 0.0
+        self.prune_access()
 
     def _migrate(self):
         """Hiányzó oszlopok pótlása régebbi adatbázisban (idempotens)."""
@@ -101,6 +116,31 @@ class DB:
         for col, decl in add.items():
             if col not in have:
                 self._cx.execute(f"ALTER TABLE scans ADD COLUMN {col} {decl}")
+
+    # ---- hozzáférési napló ----
+    def log_access(self, email: str | None, action: str, target: str, domain: str | None = None,
+                   fmt: str | None = None) -> bool:
+        """Hozzáfűz egy sort (10 percen belüli azonos esemény nem ad újat). E-mail nélkül (helyi használat) nem naplóz."""
+        if not email or not target:
+            return False
+        now = int(time.time())
+        last = self._cx.execute(
+            "SELECT ts FROM access_log WHERE email=? AND action=? AND target=? AND COALESCE(format,'')=? ORDER BY id DESC LIMIT 1",
+            (email, action, target, fmt or "")).fetchone()
+        if last and now - last["ts"] < ACCESS_DEDUP:
+            return False
+        self._cx.execute("INSERT INTO access_log(ts,email,action,target,domain,format) VALUES(?,?,?,?,?,?)",
+                         (now, email, action, target[:80], (domain or "")[:253] or None, fmt))
+        self._cx.commit()
+        if time.time() - self._last_prune > 3600:
+            self.prune_access()
+        return True
+
+    def prune_access(self) -> None:
+        """A megőrzési időnél (365 nap) régebbi sorok törlése – az egyetlen törlés a naplón."""
+        self._last_prune = time.time()
+        self._cx.execute("DELETE FROM access_log WHERE ts < ?", (int(time.time()) - ACCESS_KEEP,))
+        self._cx.commit()
 
     # ---- scans ----
     def create_scan(self, scan_id: str, domain: str, opts: dict, started_by: str | None = None) -> None:
