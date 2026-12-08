@@ -432,6 +432,12 @@ async def assess(host: str, ip: str, port: int, timeout: float = 6.0) -> dict | 
     b = await probe(_BROWSER_PQ_GROUPS, _browser_shares())
     if b.get("status") == "nostarttls":
         return None
+    if b.get("status") == "alert" and b.get("alert") == 50:
+        # decode_error: egyes szerverek a (nem valódi) ML-KEM-kulcsot elutasítják. Nem elutasítás, ezért x25519-only
+        # key_share-rel kérdezünk rá: ha a szerver HRR-ral a hibridet kéri, a böngésző is hibridet kapna.
+        b2 = await probe(_BROWSER_PQ_GROUPS, [(29, os.urandom(32))])
+        if b2.get("status") == "hrr" and b2.get("group") == HYBRID:
+            b = b2
     bout, bdet = _browser_outcome(b)
     p = c = None
     control_ok = _tls13_answer(b) and bout in ("pq", "classical")   # ez a gyártó már kapott TLS 1.3-választ

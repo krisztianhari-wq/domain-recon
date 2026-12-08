@@ -177,6 +177,15 @@ class AssessTest(unittest.TestCase):
         r, _ = run_assess(lambda g, s: alert(40))                     # elutasít, de nincs TLS 1.3 kontroll-válasz
         self.assertEqual(r["verdict"], "unknown")
 
+    def test_decode_error_on_hybrid_share_falls_back_to_hrr(self):
+        """A szerver elutasítja a (nem valódi) ML-KEM-kulcsot (decode_error), de x25519-share-re HRR-ral a hibridet kéri."""
+        def h(groups, shares):
+            if any(g == 0x11EC for g, _ in shares):
+                return alert(50)
+            return server_hello(0x11EC, hrr=True)
+        r, _ = run_assess(h)
+        self.assertEqual((r["verdict"], r["browser"]), ("hybrid", "pq"))
+
     def test_bad_hybrid_share_size_not_hybrid(self):
         r, _ = run_assess(lambda g, s: server_hello(0x11EC, 32))
         self.assertNotEqual(r["verdict"], "hybrid")
