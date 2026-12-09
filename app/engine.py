@@ -122,8 +122,9 @@ def scannable(ip: str, allow_private: bool) -> bool:
 
 # Az aktív fázis által írt host-mezők (a többi fázis eredményét nem írja felül).
 TLS_MAX_PORTS = 4    # hostonként ennyi TLS-portra készül TLS-posture (RECON_TLS_POSTURE=0 kikapcsolja)
+EDGE_PORTS = (443, 80)   # CDN/felhő-IP-n csak ezek, a host nevére (nincs portszken: az edge más ügyfeleké is)
 PQ_MAX_PORTS = 6     # hostonként ennyi TLS-portot mér a kvantum-próba (portonként 1–3 rövid kapcsolat)
-_ACTIVE_FIELDS = ("ports", "scanned", "tech", "exposed_flags", "vuln", "pq", "tls", "takeover", "tls_sans", "favicon")
+_ACTIVE_FIELDS = ("ports", "scanned", "edge_scan", "tech", "exposed_flags", "vuln", "pq", "tls", "takeover", "tls_sans", "favicon")
 # Shodan InternetDB (kulcs nélküli, nem kereskedelmi célra ingyenes passzív adat): IP-nként egy kérés, ~2/s.
 INTERNETDB = os.getenv("RECON_INTERNETDB", "1") == "1"
 INTERNETDB_MAX = int(os.getenv("RECON_INTERNETDB_MAX", "200"))
@@ -154,6 +155,7 @@ class Engine:
         self.target_total = int(opts.get("target_total") or 0)
         self.max_hosts = int(os.getenv("RECON_MAX_HOSTS", "750"))
         self._ip_ports: dict[str, "asyncio.Future[list[int]]"] = {}   # IP -> egyetlen futó/kész portscan (duplikáció ellen)
+        self._ip_edge: dict = {}   # (CDN/felhő-IP, portok) -> csak webport-próba (EDGE_PORTS)
         self._canceled = False
 
     def _check(self):
@@ -578,8 +580,12 @@ class Engine:
         try:
             inv = {h["host"]: h for h in self.db.hosts(self.id)}
             ok = lambda ip, d: scannable(ip, self.allow_private) and (ip_allowed is None or ip_allowed(ip, d))  # noqa: E731
+            # CDN/felhő-IP (ip_allowed elutasítja): nincs portszken (más ügyfeleké is), de a host saját nevére
+            # (SNI/Host) a szabványos webportok (EDGE_PORTS) mérhetők – így a TLS/PQ/CVE nem marad ki.
+            edge_ok = lambda ip, d: ip_allowed is not None and scannable(ip, self.allow_private) and not ip_allowed(ip, d)  # noqa: E731
             targets = [(h, d) for h, d in inv.items()
-                       if (only is None or h in only) and any(ok(ip, d) for ip in d.get("ips", []))]
+                       if (only is None or h in only)
+                       and any(ok(ip, d) or edge_ok(ip, d) for ip in d.get("ips", []))]
             total = len(targets)
             self.db.set_active_progress(self.id, "scan", 0, total)
             sem = asyncio.Semaphore(self.hc)
@@ -592,7 +598,17 @@ class Engine:
                     async with sem:
                         self._check()
                         ips = [ip for ip in d.get("ips", []) if ok(ip, d)]
-                        ports_out = await self._scan_host(host, ips) if self.do_ports else []
+                        edge = False
+                        if not ips:
+                            ips = [ip for ip in d.get("ips", []) if edge_ok(ip, d)][:1]
+                            edge = bool(ips)
+                        if not self.do_ports:
+                            ports_out = []
+                        elif edge:
+                            ports_out = await self._scan_host(host, ips, only_ports=EDGE_PORTS)
+                        else:
+                            ports_out = await self._scan_host(host, ips)
+                        d["edge_scan"] = edge
                         d["ports"] = ports_out
                         d["scanned"] = True
                         d["tech"] = sorted({t for p in ports_out for t in p.get("tech", [])})
@@ -692,7 +708,7 @@ class Engine:
         finally:
             self._unregister()
 
-    async def _scan_host(self, host: str, ips: list[str]) -> list[dict]:
+    async def _scan_host(self, host: str, ips: list[str], only_ports: tuple[int, ...] | None = None) -> list[dict]:
         """A host MINDEN (legfeljebb MAX_SCAN_IPS) címét szkenneli, IPv4-et és IPv6-ot vegyesen (régen csak ips[0]-t,
         így a második A-rekord vagy az AAAA kimaradt). Portonként egy sor: az ujjlenyomat az első olyan címről jön,
         ahol nyitott; az `ip` mező ezt, az `ips` az összes ilyen címet mutatja."""
@@ -701,7 +717,7 @@ class Engine:
             return []
         where: dict[int, list[str]] = {}
         for ip in ips:
-            for p in await self._ports_of(ip):
+            for p in (await self._edge_ports_of(ip, only_ports) if only_ports else await self._ports_of(ip)):
                 where.setdefault(p, []).append(ip)
         out: list[dict] = []
         fsem = asyncio.Semaphore(min(self.pc, 6))
@@ -729,6 +745,23 @@ class Engine:
         fut = self._ip_ports.get(ip)
         if fut is None:
             fut = self._ip_ports[ip] = asyncio.ensure_future(self._scan_ip(ip))
+        return await asyncio.shield(fut)
+
+    async def _edge_ports_of(self, ip: str, ports: tuple[int, ...]) -> list[int]:
+        """CDN/felhő-IP: csak a megadott (web)portok, IP-nként egyszer (sok host osztozik egy edge-IP-n)."""
+        key = (ip, ports)
+        fut = self._ip_edge.get(key)
+        if fut is None:
+            async def check() -> list[int]:
+                found = []
+                for port in ports:
+                    async with self._gsem:
+                        self._check()
+                        ok, _ = await nc.tcp_check(ip, port, self.ptimeout)
+                    if ok:
+                        found.append(port)
+                return found
+            fut = self._ip_edge[key] = asyncio.ensure_future(check())
         return await asyncio.shield(fut)
 
     async def _scan_ip(self, ip: str) -> list[int]:

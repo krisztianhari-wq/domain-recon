@@ -147,7 +147,7 @@ TOOLS = [
     {"name": "port_scan",
      "description": "Active phase on the given hosts: TCP-connect port scan, HTTP/TLS/banner fingerprint, exposure "
                     "and app-hygiene checks (GET only), followed automatically by the version-based CVE check "
-                    "on all given hosts. IPs of CDNs and large clouds are skipped by policy (no port scan). "
+                    "on all given hosts. On IPs of CDNs and large clouds there is no port scan: only web ports 443/80 are checked by host name (TLS, PQ, fingerprint, CVE run there). "
                     "Profile 'service' (~60 ports) is the default; 'common' (~1100) for hosts worth a closer look. "
                     f"'full' (1-65535) can take hours per filtered host: only if the run allows it, max "
                     f"{MAX_FULL_SCAN_HOSTS} hosts per call.",
@@ -704,18 +704,19 @@ async def _port_scan(ctx, a):
         skipped += [{"target": h, "reason": f"profile 'full' is limited to {MAX_FULL_SCAN_HOSTS} hosts"}
                     for h in hosts[MAX_FULL_SCAN_HOSTS:]]
         hosts = hosts[:MAX_FULL_SCAN_HOSTS]
-    policy = []
-    for h in hosts:
-        d = ctx.host(h) or {}
-        c = _cdn(d)
-        if c:
-            policy.append({"target": h, "reason": f"CDN/cloud IPs are not port-scanned ({c})"})
     await ctx.engine(ports=a["profile"]).run_active(hosts=hosts, ip_allowed=may_portscan)
     # A verzió-alapú CVE-ellenőrzés olcsó (GET + a friss bannerek) → minden kiválasztott hoston kötelezően
     # lefut, nem az ügynök válogat (különben ugyanazon a szerveren egyes hostok kimaradnak).
     await ctx.engine().run_cve(hosts=hosts)
-    _cov_phase(ctx, "port_scan", hosts, skipped + policy)
-    return _phase_result(ctx, [h for h in hosts if h not in {p["target"] for p in policy}], skipped + policy)
+    _cov_phase(ctx, "port_scan", hosts, skipped)
+    res = _phase_result(ctx, hosts, skipped)
+    # CDN/felhő-IP: nem volt portszken, csak a 443/80 a host nevére (az edge más ügyfeleké is)
+    edge = [h for h in hosts if _cdn(ctx.host(h) or {})]
+    if edge:
+        res["edge_only"] = {"hosts": edge[:40], "n": len(edge),
+                            "note": "CDN / large cloud IP: no port scan, only web ports 443/80 checked by host name "
+                                    "(TLS, PQ, fingerprint and CVE ran on those)"}
+    return res
 
 
 async def _cve(ctx, a):

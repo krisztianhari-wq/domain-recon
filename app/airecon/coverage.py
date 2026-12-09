@@ -71,7 +71,7 @@ def _derive(h: dict, check: str, domains: dict) -> tuple[str, str] | None:
             return DONE, ""
         return (DONE, "") if h.get("pq") else (NA, "no TLS / SSH / STARTTLS service measured")
     if cdn:
-        return SKIP_RULE, "CDN / large cloud IP: not port-scanned"
+        return SKIP_RULE, "CDN / large cloud IP: not scanned yet (only 443/80 by host name)"
     return None
 
 

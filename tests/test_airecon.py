@@ -94,13 +94,35 @@ class EnginePhaseTest(unittest.TestCase):
     def test_active_skips_cdn_and_cloud_ips(self):
         scanned = []
 
-        async def fake_scan(self_, host, ips):
-            scanned.append((host, ips))
+        async def fake_scan(self_, host, ips, only_ports=None):
+            scanned.append((host, len(ips), only_ports))
             return []
         with mock.patch.object(eng.Engine, "_scan_host", fake_scan):
             run(self.env.ctx.engine().run_active(
                 hosts=["cdn.example.com", "shop.example.com", "app.example.com"], ip_allowed=sc.may_portscan))
-        self.assertEqual(scanned, [("shop.example.com", ["192.0.2.20"])])
+        # CDN/felhő-IP: nincs portszken, csak a webportok (EDGE_PORTS) a host nevére, egy IP-n
+        got = {h: (n, p) for h, n, p in scanned}
+        self.assertEqual(got["shop.example.com"], (1, None))
+        self.assertEqual(got["cdn.example.com"], (1, eng.EDGE_PORTS))
+        self.assertEqual(got["app.example.com"], (1, eng.EDGE_PORTS))
+        self.assertTrue(self.env.ctx.host("cdn.example.com")["edge_scan"])
+        self.assertFalse(self.env.ctx.host("shop.example.com")["edge_scan"])
+
+    def test_edge_ports_only_web_and_once_per_ip(self):
+        e = self.env.ctx.engine()
+        probed = []
+
+        async def tcp(ip, port, timeout):
+            probed.append((ip, port))
+            return port == 443, None
+        with mock.patch.object(eng.nc, "tcp_check", tcp):
+            async def both():
+                return await asyncio.gather(e._edge_ports_of("198.51.100.7", eng.EDGE_PORTS),
+                                            e._edge_ports_of("198.51.100.7", eng.EDGE_PORTS))
+            a, b = run(both())
+        self.assertEqual(a, [443])
+        self.assertEqual(b, [443])
+        self.assertEqual(sorted(probed), [("198.51.100.7", 80), ("198.51.100.7", 443)])   # IP-nként egyszer
 
     def test_add_hosts_ips_and_duplicates(self):
         async def none(*a, **k):
@@ -190,9 +212,12 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual(called["cve"], ["cdn.example.com", "shop.example.com"])
         self.assertEqual(called["profile"], "common")
         reasons = {s["target"]: s["reason"] for s in r["skipped"]}
-        self.assertIn("not port-scanned", reasons["cdn.example.com"])
+        # CDN/felhő-IP: nincs kihagyva, csak webport-próba a host nevére (edge_only)
+        self.assertNotIn("cdn.example.com", reasons)
+        self.assertEqual(r["edge_only"]["hosts"], ["cdn.example.com"])
+        self.assertIn("ghost.example.com", reasons)
         self.assertIn("not in inventory", reasons["ghost.example.com"])
-        self.assertEqual(r["no_open_ports"], ["shop.example.com"])       # port nélkül: csak név szerint
+        self.assertEqual(r["no_open_ports"], ["cdn.example.com", "shop.example.com"])   # port nélkül: csak név szerint
 
     def test_errors(self):
         self.assertIn("unknown tool", run(tl.run_tool(self.env.ctx, "shell", {}))["error"])

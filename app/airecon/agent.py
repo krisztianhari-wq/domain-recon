@@ -570,9 +570,9 @@ class Agent:
         return ""
 
     def unscanned(self) -> list[str]:
-        """Élő, nem CDN/felhő, még nem portszkennelt hostok."""
+        """Élő, még nem szkennelt hostok (a CDN/felhősek is: ott a 443/80 a host nevére mérhető)."""
         return sorted(h["host"] for h in self.ctx.db.hosts(self.ctx.scan_id)
-                      if h.get("alive") and not h.get("scanned") and not rtools._cdn(h) and h.get("scope") != PASSIVE)
+                      if h.get("alive") and not h.get("scanned") and h.get("scope") != PASSIVE)
 
     async def _finish_pushback(self) -> dict | None:
         if self.parent or self.stopping:
@@ -594,9 +594,9 @@ class Agent:
                 or b.minutes_left() < FINISH_MIN_TIME_FRAC * b.minutes):
             return None
         self.finish_pushbacks += 1
-        self._ev("stop", {"by": "harness", "reason": f"finish rejected: {len(left)} alive non-CDN hosts not scanned yet, "
+        self._ev("stop", {"by": "harness", "reason": f"finish rejected: {len(left)} alive hosts not scanned yet, "
                                                      f"{int(b.frac() * 100)}% of the budget used"})
-        return {"error": f"finish rejected: {len(left)} alive, non-CDN hosts are not port-scanned yet and only "
+        return {"error": f"finish rejected: {len(left)} alive hosts are not scanned yet and only "
                          f"{int(b.frac() * 100)}% of the budget and {int(100 - b.minutes_left() / b.minutes * 100)}% of "
                          "the time is used. Scan them (port_scan in batches, exposed_tools on the web ones; delegate if "
                          "there are many), then call finish again. If some are deliberately out of interest, say why "

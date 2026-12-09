@@ -78,7 +78,7 @@ async def fake_asn(ip):
     return {"asn": 64500, "org": "Example Hosting", "cc": "HU"}
 
 
-async def fake_scan_host(self, host, ips):
+async def fake_scan_host(self, host, ips, only_ports=None):
     if host != "shop.example.com":
         return []
     return [{"port": 443, "name": "https", "expected": True, "tech": ["nginx"], "ip": ips[0],
