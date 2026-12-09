@@ -642,6 +642,8 @@ def build(scan: dict, hosts: list[dict], lang: str = "hu") -> bytes:
     if opts:
         kv += [(L["k_effort"], str(opts.get("effort") or "—")), (L["k_depth"], str(opts.get("max_depth") or "—")),
                (L["k_anon"], L["yes"] if opts.get("anon") else L["no"])]
+        if opts.get("clean"):
+            kv.append(("Clean run" if L["yes"] == "on" else "Tiszta futás", L["yes"]))
     if ai.get("agents"):
         kv.append((L["k_agents"], str(ai["agents"])))
     if ai.get("tool_calls") is not None:

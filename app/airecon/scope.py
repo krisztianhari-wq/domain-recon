@@ -59,7 +59,10 @@ _SHARED_DNS = re.compile(
     r"cloudflare\.com|awsdns|azure-dns|googledomains|domaincontrol\.com|registrar-servers\.com|ovh\.(net|ca|com)|"
     r"hetzner\.|digitalocean\.com|dnsmadeeasy|ultradns|nsone\.net|dynect\.net|akam\.net|akamaiedge|wixdns|"
     r"squarespacedns|gandi\.net|name\.com|hostinger|one\.com|linode\.com|vercel-dns|netlify|dnsimple|easydns|"
-    r"he\.net|cloudns\.net|rackspace|bluehost|namecheap|porkbun|google\.com|microsoft|azure|amazon|godaddy", re.I)
+    r"he\.net|cloudns\.net|rackspace|bluehost|namecheap|porkbun|google\.com|microsoft|azure|amazon|godaddy|"
+    r"regzone|active24|wedos|forpsi|websupport|rackhost|zoner|ionos|ui-dns|strato|hosteurope|inwx|netcup|"
+    r"transip|openprovider|enom|worldnic|networksolutions|dreamhost|hostgator|siteground|hostpoint|"
+    r"nameserver\.hu|dotroll|tarhely\.eu", re.I)
 
 
 def _asn(v) -> int | None:

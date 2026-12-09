@@ -1103,7 +1103,7 @@ class Agent:
             await rtools.refresh_scope(self.ctx)                # a végső eredet/döntés a leltárba és a riportba
             self.ctx.cov.freeze(reason)                         # a lefedettségi mátrix a futás végén befagy
             snap = rdiff.snapshot(self.ctx.db, self.ctx.scan_id)
-            prev = self.store.previous_run(self.run_id)
+            prev = None if self.ctx.opts.get("clean") else self.store.previous_run(self.run_id)
             changes = rdiff.diff(prev["snapshot"], snap) if prev else None
             self.store.update_run(self.run_id, snapshot=snap, diff=changes, prev_run=prev["id"] if prev else None)
             summary = await self._summary(messages, changes, prev)

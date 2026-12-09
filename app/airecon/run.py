@@ -15,6 +15,7 @@ from app.airecon import agent as _agent
 from app.airecon.agent import (DEFAULT_MODEL, SUMMARY_PROMPT, Agent, coverage_note, run_critical, scanner_highlights,
                                scanner_note)
 from app.engine import scannable
+from app.psl import registrable
 from app.airecon.anon import Anonymizer
 from app.airecon.scope import DEFAULT_MAX_DEPTH, Scope, normalize_target
 from app.airecon.store import Store
@@ -61,6 +62,22 @@ PREV_RUNS = 3              # ennyi előző futás hostjainak uniója (egy hiány
 CLASSIC_MAX_AGE_DAYS = 60  # ennél nem régebbi klasszikus vizsgálat élő hostjai is visszakerülnek
 
 
+STRONG_PROV = {"ct_san", "org_prefix", "classic_scan"}   # átvételhez elég erős tulajdon-bizonyíték
+
+
+def _in_scope_carry(h: dict, roots: set[str]) -> bool:
+    """Átvehető-e egy korábbi futás hostja: a seed regisztrált domainje alatt van, vagy erős bizonyítéka van
+    (a puszta shared_ns / import / previous_run nem az – a szennyeződés így nem öröklődik tovább). A lookalike
+    jelölés passzív marad, azt megtartjuk."""
+    if h.get("scope") == "passive_only":
+        return True
+    name = h["host"]
+    n = normalize_target(name)
+    if n and n[0] == "host" and registrable(name) in roots:
+        return True
+    return bool(STRONG_PROV & set(h.get("provenance") or []))
+
+
 async def _carry_over(db, store: Store, run_id: str, engine) -> str:
     """Az előző (lezárt, pillanatképes) futás ugyanezekre a seedekre: az élő hostjai visszakerülnek a leltárba
     (a passzív források futásonként mást adnak, így nem esnek ki), és a kickoff megkapja a korábbi leleteket és a
@@ -73,14 +90,22 @@ async def _carry_over(db, store: Store, run_id: str, engine) -> str:
                            for seed in run.get("seeds") or []) if c]
     if not prevs and not classic:
         return ""
+    roots = {registrable(s) for s in run.get("seeds") or [] if (normalize_target(s) or ("",))[0] == "host"}
+    skipped = 0
     seen: dict[str, tuple[dict, str]] = {}
     for p in prevs:                                  # az újabb futás rekordja nyer
         for h in db.hosts(p["id"]):
+            if h.get("alive") and not _in_scope_carry(h, roots):
+                skipped += 1
+                continue
             if h.get("alive") and h["host"] not in seen:   # a lookalike jelölés is visszatér (passzív marad)
                 seen[h["host"]] = (h, "lookalike" if h.get("scope") == "passive_only" else "previous_run")
     classic_hosts = []
     for c in classic:
         for h in db.hosts(c["id"]):
+            if h.get("alive") and not _in_scope_carry(h, roots):
+                skipped += 1
+                continue
             if h.get("alive"):
                 classic_hosts.append(h)
                 seen.setdefault(h["host"], (h, "classic_scan"))
@@ -117,7 +142,8 @@ async def _carry_over(db, store: Store, run_id: str, engine) -> str:
         src.append(f"{len(classic)} classic scan(s) ({', '.join(day(c['created']) for c in classic)})")
     ids = ", ".join([p["id"] for p in prevs] + [c["id"] for c in classic])
     store.event(run_id, "note", {"text": f"Earlier scans {ids}: {added} of their {len(old)} alive hosts re-added to "
-                                         f"the inventory; {len(leads)} hosts to re-check."})
+                                         f"the inventory; {len(leads)} hosts to re-check."
+                                         + (f" {skipped} out-of-scope hosts were not carried over." if skipped else "")})
     return (f"\nEarlier scans of these seeds exist: {' and '.join(src)}. {added} alive hosts from them were re-added "
             f"to the inventory now (found_by=previous_run / classic_scan), so they are not missed if "
             f"today's passive sources return fewer names. They are an ADDITION, not a replacement: still run "
@@ -138,11 +164,17 @@ async def _brandefense(store: Store, run_id: str, engine, domains: list[str]) ->
     if "error" in res:
         store.event(run_id, "note", {"text": f"Brandefense asset list unavailable: {res['error']}"})
         return ""
-    names = [h["host"] for h in res["hosts"]]
+    # Csak a seed(ek) regisztrált domainje alatti név kerül hostként a leltárba: a Brandefense-fiók a teljes
+    # csoportot figyeli (2026-12-09: egy cetinbg.bg-futásba így került cetin.hu / cetin.rs), a többi csak jegyzet.
+    roots = {registrable(d) for d in domains}
+    all_names = [h["host"] for h in res["hosts"]]
+    names = [n for n in all_names if registrable(n) in roots]
+    other = len(all_names) - len(names)
     add = await engine.add_hosts(names, [], extra={"ai_depth": 1, "found_by": "brandefense"}) if names else {"added": []}
     added = add.get("added") or []
     store.event(run_id, "note", {"text": f"Brandefense asset list: {len(names)} in-scope names, {len(added)} added "
-                                         f"to the inventory ({res['foreign_domains']} foreign domains skipped)."})
+                                         f"to the inventory ({res['foreign_domains'] + other} out-of-scope names/domains "
+                                         f"not added)."})
     if not names:
         return ""
     return (f"\nThe organisation's external monitoring service (Brandefense) lists {len(names)} in-scope host "
@@ -166,7 +198,7 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
                 allow_full: bool = False, anon: bool | None = None, client=None, log=None,
                 run_id: str | None = None, registry: dict | None = None,
                 started_by: str | None = None, baseline: bool | None = None,
-                auto_time: bool = False, dns_udp: bool = False) -> tuple[str, dict]:
+                auto_time: bool = False, dns_udp: bool = False, clean: bool = False) -> tuple[str, dict]:
     norm = [n for n in (normalize_target(s) for s in seeds) if n]
     if not norm:
         raise ValueError("no valid seed (domain or IP)")
@@ -182,9 +214,9 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
     store = Store(db)
     store.create_run(run_id, run_id, [v for _, v in norm], model, budget_usd,
                      {"minutes": minutes, "auto_minutes": auto_time, "effort": effort, "max_depth": max_depth, "allow_full": allow_full, "dns_udp_probes": dns_udp,
-                      "anon": use_anon}, AUTH_TEXT, started_by=started_by)
+                      "anon": use_anon, "clean": clean}, AUTH_TEXT, started_by=started_by)
     ctx = ToolContext(db, run_id, Scope([v for _, v in norm], max_depth),
-                      {"allow_full": allow_full, "dns_udp_probes": dns_udp})
+                      {"allow_full": allow_full, "dns_udp_probes": dns_udp, "clean": clean})
     if client is None:
         import anthropic                       # a klasszikus recon nem igényli az SDK-t
         _load_key_file()
@@ -195,7 +227,10 @@ async def start(db, seeds: list[str], *, budget_usd: float = 10.0, minutes: floa
         registry[run_id] = agent               # a webes Stop ezen át kér leállást
     try:
         seeded = await ctx.engine().add_hosts(domains, ips, extra={"ai_depth": 0, "found_by": "seed"})
-        carry = await _carry_over(db, store, run_id, ctx.engine())
+        # „tiszta futás”: nincs átvétel az előzményekből (a friss felderítés és a Brandefense eszközlista ettől még fut)
+        carry = "" if clean else await _carry_over(db, store, run_id, ctx.engine())
+        if clean:
+            store.event(run_id, "note", {"text": "Clean run: no hosts, conclusions or diff baseline from earlier runs."})
         carry += await _brandefense(store, run_id, ctx.engine(), domains)
         db.set_status(run_id, "done")
         result = await agent.run(_kickoff([v for _, v in norm], seeded["added"], max_depth) + carry,

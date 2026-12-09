@@ -127,7 +127,9 @@ def _ai_html(ai: dict | None, lang: str, hosts: list[dict] | None = None) -> str
     en = lang == "en"
     h = [f'<section class="ai-sec"><h2>{"AI Recon assessment" if en else "AI Recon elemzés"}</h2>'
          f'<p class="meta">{E(ai.get("model") or "")} · USD {float(ai.get("spent_usd") or 0):.2f} · '
-         f'{"report language: English" if en else "a riport angol nyelvű"}</p>']
+         f'{"report language: English" if en else "a riport angol nyelvű"}'
+         + (f' · {"clean run (no earlier-run carry-over)" if en else "tiszta futás (nincs átvétel korábbi futásokból)"}'
+            if (ai.get("opts") or {}).get("clean") else "") + '</p>']
     concl = _ai_conclusions(ai, hosts)
     if concl:
         h.append(f'<h3>{"Conclusions" if en else "Következtetések"} ({len(concl)})</h3><ul class="ai-concl">')
@@ -155,7 +157,8 @@ def _ai_html(ai: dict | None, lang: str, hosts: list[dict] | None = None) -> str
 def _ai_md(ai: dict | None, hosts: list[dict] | None = None) -> list[str]:
     if not ai or not (ai.get("summary") or ai.get("conclusions")):
         return []
-    L = ["## AI Recon elemzés", "", f"*{ai.get('model') or ''} · USD {float(ai.get('spent_usd') or 0):.2f}*", ""]
+    L = ["## AI Recon elemzés", "", f"*{ai.get('model') or ''} · USD {float(ai.get('spent_usd') or 0):.2f}"
+         + (" · tiszta futás" if (ai.get("opts") or {}).get("clean") else "") + "*", ""]
     concl = _ai_conclusions(ai, hosts)
     if concl:
         L += ["### Következtetések", ""]
