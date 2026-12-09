@@ -61,6 +61,8 @@ class AccessLogTest(unittest.TestCase):
 
     def test_running_scan_poll_not_logged(self):
         sid = self._scan("acc3", status="running")
+        # a „running” sor a közös teszt-DB-ben maradna, és a /api/scan 2-es korlátját más tesztekben kimerítené
+        self.addCleanup(main.db.delete_scan, sid)
         self.c.get(f"/api/scan/{sid}", headers=HDR)
         self.assertEqual(_rows(), [])
 

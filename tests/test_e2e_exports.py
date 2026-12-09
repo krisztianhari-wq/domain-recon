@@ -126,10 +126,14 @@ class ClassicE2ETest(_Base):
             mock.patch.object(eng.Engine, "_confirm_takeover", lambda *a, **k: _ret(None)),
             mock.patch.object(apiinv, "host_inventory", fake_api_host),
         ]
+        # addClassCleanup: ha a setUpClass elbukik (pl. 429), a tearDownClass nem fut – a mockok (hamis DNS,
+        # `scannable` → True) akkor is kikapcsolódnak, különben a teszt-folyamat többi tesztjét rontanák el
         for p in cls.patches:
             p.start()
+            cls.addClassCleanup(p.stop)
         cls.cm = TestClient(main.app)
         cls.c = cls.cm.__enter__()
+        cls.addClassCleanup(cls.cm.__exit__, None, None, None)
         r = cls.c.post("/api/scan", json={"domain": "example.com"})
         assert r.status_code == 200, r.text
         cls.sid = r.json()["id"]
@@ -150,12 +154,6 @@ class ClassicE2ETest(_Base):
                 raise AssertionError(f"{what}: {s.get('error')}")
             time.sleep(0.1)
         raise AssertionError(f"{what} timeout: {s}")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.cm.__exit__(None, None, None)
-        for p in cls.patches:
-            p.stop()
 
     def test_database_state(self):
         s = main.db.get_scan(self.sid)

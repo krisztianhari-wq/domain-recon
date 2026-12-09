@@ -140,6 +140,8 @@ class HideDeleteTest(unittest.TestCase):
     def test_run_detail_has_severity_counts(self):
         self._mk("ai-00000000c3")
         main.db.create_scan("ai-00000000c3", "example.com", {})
+        # a „queued” vizsgálat a közös teszt-DB-ben a /api/scan 2-es korlátjába számítana más tesztekben
+        self.addCleanup(main.db.delete_scan, "ai-00000000c3")
         main.db.upsert_host("ai-00000000c3", "gpu.example.com", {"ips": ["192.0.2.40"], "svc": [
             {"id": "ollama-open", "severity": "critical", "cve": "CVE-2024-37032", "title_en": "Ollama API open"}]})
         Store(main.db).event("ai-00000000c3", "finding", {"host": "gpu.example.com", "severity": "critical",
