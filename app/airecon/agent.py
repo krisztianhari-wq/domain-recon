@@ -89,6 +89,7 @@ _FALLBACK_PRICE = (5.0, 25.0, 0.50, 6.25)
 # Kemény keret (2026-12-05): a max_tokens a hátralévő keretből számolódik, az összegzés költsége előre le van foglalva,
 # és minden API-hívásnak határideje van. Az ár a legrosszabb eset (a szerveroldali tartalék drágább modellt is adhat).
 MAX_OUT = 16000            # egy kör kimeneti felső korlátja
+INPUT_GROWTH_MAX = 20000  # két kör között legfeljebb ennyi új bemeneti token (párhuzamos eszköz-eredmények, RESULT_CAP-pel vágva)
 MIN_OUT = 1024             # ennél kevesebb kimenetre már nem indítunk kört (a maradék az összegzésé)
 SUMMARY_OUT = 8000         # az összegzés kimeneti felső korlátja – ennyit foglalunk le előre
 CALL_TIMEOUT = 10 * 60     # egy API-hívás felső határideje (s); a hátralévő időkeret ennél kisebb lehet
@@ -342,6 +343,7 @@ class Budget:
         self.tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
         self.parent = parent
         self.last_ctx = 0          # az utolsó hívás teljes bemenete (token) – a következő hívás becsléséhez
+        self.last_cached = 0       # ebből a gyorsítótárban lévő rész (olvasott + most írt): a következő hívás ezt olvassa
 
     def add(self, usage, model: str) -> float:
         p_in, p_out, p_cr, p_cw = PRICES.get(model, _FALLBACK_PRICE)
@@ -352,6 +354,7 @@ class Budget:
         cost = (t_in * p_in + t_out * p_out + t_cr * p_cr + t_cw * p_cw) / 1e6
         self._charge(cost, {"input": t_in, "output": t_out, "cache_read": t_cr, "cache_write": t_cw})
         self.last_ctx = t_in + t_cr + t_cw
+        self.last_cached = t_cr + t_cw
         return cost
 
     def left(self) -> float:
@@ -360,10 +363,18 @@ class Budget:
         return min(mine, self.parent.left()) if self.parent else mine
 
     def input_cost(self, model: str, ctx_tokens: int | None = None) -> float:
-        """A következő hívás bemenetének legrosszabb költsége: gyorsítótár nélkül, az utolsó kontextus +25%-ával
-        (közben eszköz-eredmények kerülnek hozzá)."""
-        n = ctx_tokens if ctx_tokens is not None else max(self.last_ctx, 20000) * 1.25
-        return n * worst_price(model)[0] / 1e6
+        """A következő hívás bemenetének becsült felső költsége. Az előző hívás gyorsítótárba került része (append-only
+        üzenetlista, fix rendszerprompt) a következő hívásban cache-olvasás; az új rész (az előző nem cache-elt bemenet
+        + az utolsó kontextus 25%-a, legfeljebb INPUT_GROWTH_MAX: ennyi eszköz-eredmény jöhet közben) bemeneti áron. Mindkettő a legrosszabb
+        (tartalék-modell) árral. Korábban a teljes kontextust gyorsítótár nélkül, 10–25× drágábban számolta, és a
+        futásokat a keret 40–75%-ánál leállította (2026-12-09)."""
+        if ctx_tokens is not None:
+            return ctx_tokens * worst_price(model)[0] / 1e6
+        p_in, _, p_cr, _ = worst_price(model)
+        ctx = max(self.last_ctx, 20000)
+        cached = min(self.last_cached, ctx)
+        fresh = (ctx - cached) + min(ctx * 0.25, INPUT_GROWTH_MAX)
+        return (cached * p_cr + fresh * p_in) / 1e6
 
     def summary_reserve(self, model: str) -> float:
         """Az összegzés előre lefoglalt költsége: a mostani kontextus + SUMMARY_OUT kimenet."""

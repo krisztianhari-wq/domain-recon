@@ -249,6 +249,22 @@ class AgentTest(unittest.TestCase):
         # 2026-11-29: 21 strict eszköznél az API 400-at adott („compiled grammar is too large”)
         self.assertLessEqual(sum(1 for t in ag.ALL_TOOLS if t.get("strict")), 6)
 
+    def test_budget_guard_uses_cache_price(self):
+        # 2026-12-09: a cetinbg.bg-futás 0,77 / 2 USD-nél „budget limit”-tel állt le, mert a következő kör és az
+        # összegzés bemenetét a teljes kontextusra, gyorsítótár nélkül foglalta le. 150k tokenes, nagyrészt
+        # gyorsítótárazott kontextussal a keret 60%-ánál még bőven kell legyen kör.
+        from types import SimpleNamespace as NS
+        b = ag.Budget(2, 30)
+        b.add(NS(input_tokens=2000, output_tokens=1500, cache_read_input_tokens=140000,
+                 cache_creation_input_tokens=8000), "claude-opus-5-5")
+        b.spent = 1.2
+        self.assertLess(b.input_cost("claude-opus-5-5"), 0.35)
+        out = b.max_out("claude-opus-5-5", b.summary_reserve("claude-opus-5-5"))
+        self.assertGreaterEqual(out, ag.MIN_OUT)
+        # a kemény plafon megmarad: a keret végén már nincs új kör
+        b.spent = 1.9
+        self.assertLess(b.max_out("claude-opus-5-5", b.summary_reserve("claude-opus-5-5")), ag.MIN_OUT)
+
     def test_wrap_up_hint(self):
         b = ag.Budget(10, 120)
         b.spent = 8.5
