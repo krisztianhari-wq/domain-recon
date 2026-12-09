@@ -62,7 +62,10 @@ PREV_RUNS = 3              # ennyi előző futás hostjainak uniója (egy hiány
 CLASSIC_MAX_AGE_DAYS = 60  # ennél nem régebbi klasszikus vizsgálat élő hostjai is visszakerülnek
 
 
-STRONG_PROV = {"ct_san", "org_prefix", "classic_scan"}   # átvételhez elég erős tulajdon-bizonyíték
+# Átvételhez elég erős tulajdon-bizonyíték. Az org_prefix NEM: az az adott futás org_ip_lookupjából jön, és a
+# csoport-szintű „CETIN” tartomány a testvércégek hostjait is lefedi (2026-12-09: ns2/smtp.cetin.rs a cetin.hu-ban).
+# Ha a host tényleg a cégé, a mostani futás org_ip_lookupja újra megjelöli.
+STRONG_PROV = {"ct_san", "classic_scan"}
 
 
 def _in_scope_carry(h: dict, roots: set[str]) -> bool:

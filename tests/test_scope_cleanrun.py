@@ -49,7 +49,8 @@ class CarryOverTest(unittest.TestCase):
         for h, prov in (("www.cetinbg.bg", ["seed_domain"]), ("www.cetin.hu", ["import"]),
                         ("a.cetin.rs", ["shared_ns"]), ("x.cetin.hu", ["previous_run"]),
                         ("san.other.com", ["ct_san"]), ("net.other.com", ["org_prefix"]),
-                        ("cl.other.com", ["classic_scan"])):
+                        ("cl.other.com", ["classic_scan"]),
+                        ("ns2.cetin.rs", ["shared_ns", "org_prefix"])):   # 2026-12-09, cetin.hu-futás
             self.db.upsert_host("ai-0000000p01", h, {"alive": True, "provenance": prov, "scope": ACTIVE})
         self.db.create_scan("ai-0000000p02", "cetinbg.bg", {})
         self.st.create_run("ai-0000000p02", "ai-0000000p02", ["cetinbg.bg"], "m", 1, {}, "x")
@@ -65,8 +66,9 @@ class CarryOverTest(unittest.TestCase):
 
         txt = asyncio.run(rn._carry_over(self.db, self.st, "ai-0000000p02", Eng()))
         got = [h for c in calls for h in c]
-        self.assertEqual(sorted(got), ["cl.other.com", "net.other.com", "san.other.com", "www.cetinbg.bg"])
+        self.assertEqual(sorted(got), ["cl.other.com", "san.other.com", "www.cetinbg.bg"])
         self.assertNotIn("cetin.hu", txt)
+        self.assertNotIn("cetin.rs", txt)   # az org_prefix futásonkénti mérés, nem öröklődik
 
     def test_clean_run_skips_carry_over_and_diff(self):
         from app import engine as eng
