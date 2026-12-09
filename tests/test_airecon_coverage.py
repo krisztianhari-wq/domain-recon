@@ -253,7 +253,16 @@ class BaselineTest(unittest.TestCase):
                     "mail": {"v": 1, "items": [{"id": "dmarc", "level": "warn", "hu": "p=none", "en": "DMARC p=none (monitor only)"}],
                              "spf": {}, "dmarc": {}, "dkim": {}, "mta_sts": {}, "tls_rpt": {}}}
 
-        for name, fn in (("discover_subdomains", disc), ("lookalike_domains", lk), ("port_scan", ports), ("exposed_tools", svc)):
+        def passive(tool):
+            async def fn(ctx, a):
+                self.calls.append((tool, a.get("domain") or a.get("keywords")))
+                return {"ok": True}
+            return fn
+
+        fakes = [("discover_subdomains", disc), ("lookalike_domains", lk), ("port_scan", ports), ("exposed_tools", svc)]
+        fakes += [(t, passive(t)) for t in ("domain_meta", "related_domains", "code_search", "cloud_buckets",
+                                            "mobile_app_inventory")]
+        for name, fn in fakes:
             p = mock.patch.dict(tl._HANDLERS, {name: fn})
             p.start()
             self.addCleanup(p.stop)
@@ -297,7 +306,12 @@ class BaselineTest(unittest.TestCase):
         self.assertIn("deterministic baseline", first)
         self.assertIn("DNS/e-mail posture example.com (E", first)
         self.assertIn("SPF yes", first)
-        self.assertIn("lookalike domains of example.com: 2 registered", first)
+        self.assertIn("lookalike: 2 registered of 400 tried", first)
+        # a domain-szintű ellenőrzések (2026-12-09) a portszkennelés ELŐTT, mind lefutnak, és a lefedettségben látszanak
+        for t, arg in (("domain_meta", "example.com"), ("related_domains", "example.com"), ("code_search", "example.com"),
+                       ("cloud_buckets", ["example"]), ("mobile_app_inventory", "example.com")):
+            self.assertIn((t, arg), self.calls)
+        self.assertLess(names.index("code_search"), names.index("port_scan"))
         self.assertIn("Coverage so far", first)
         kinds = [(e["kind"], e["payload"].get("tool")) for e in Store(self.db).events(run_id)]
         self.assertIn(("tool_call", "dns_email_posture"), kinds)
@@ -310,6 +324,8 @@ class BaselineTest(unittest.TestCase):
         run_row = Store(self.db).get_run(run_id)
         m = run_row["coverage"]["matrix"]
         self.assertTrue(m["final"])
+        self.assertEqual(m["domain_checks"]["example.com"], {c: "done" for c in cov.DOMAIN_CHECKS})
+        self.assertIn(["domain: code_search", 1, 0, 0, 0, 0, 0], cov.table_rows(m))
         rows = {r["host"]: r for r in m["rows"]}
         self.assertEqual(rows["example.com"]["cells"]["posture"], "done")
         self.assertEqual(rows["www.example.com"]["cells"]["portscan"], "done")
@@ -412,3 +428,26 @@ class ReportTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DomainChecksTest(unittest.TestCase):
+    """Domain-szintű ellenőrzések a mátrixban (2026-12-09): a kimaradás is látszik, nem tűnik el csendben."""
+
+    def test_states_and_table_rows(self):
+        doms = {"example.com": {"checks": {"domain_meta": cov.DONE, "code_search": cov.ERROR,
+                                           "lookalike_domains": cov.SKIP_BUDGET}},
+                "other.com": {"posture": {"mx": []}}}               # checks nélküli domain nem kerül a táblába
+        m = cov.compute([], domains=doms, final_reason="time limit")
+        dc = m["domain_checks"]
+        self.assertEqual(list(dc), ["example.com"])
+        self.assertEqual(dc["example.com"]["domain_meta"], cov.DONE)
+        self.assertEqual(dc["example.com"]["code_search"], cov.ERROR)
+        self.assertEqual(dc["example.com"]["related_domains"], cov.SKIP_BUDGET)   # nem futott, a futás keret miatt ért véget
+        rows = {r[0]: r for r in cov.table_rows(m)}
+        self.assertEqual(rows["domain: code_search"][2], 1)
+        self.assertEqual(rows["domain: lookalike_domains"][4], 1)
+
+    def test_no_domain_rows_without_checks(self):
+        m = cov.compute([], domains={"example.com": {"posture": {}}})
+        self.assertNotIn("domain_checks", m)
+        self.assertFalse([r for r in cov.table_rows(m) if r[0].startswith("domain:")])

@@ -1399,7 +1399,7 @@ def build_html(scan: dict, hosts: list[dict], lang: str = "hu", focus: str = "fu
         lk = _lk_rows(scan)
         if lk:
             posture += (f'<h2>{"Lookalike domains" if lang == "en" else "Megtévesztő domainek"} ({len(lk)})</h2><ul class="post">'
-                        + "".join(f'<li><code>{E(x["domain"])}</code> · {E(x["kind"])}{" · MX" if x.get("mx") else ""}</li>' for x in lk[:60])
+                        + "".join(f'<li><code>{E(x["domain"])}</code>{(" (" + E(x["unicode"]) + ")") if x.get("unicode") else ""} · {E(x["kind"])}{" · MX" if x.get("mx") else ""}</li>' for x in lk[:60])
                         + "</ul>")
         if wc:
             posture += f'<p class="warn">{t["wildcard"]}: {E(", ".join(wc))}</p>'

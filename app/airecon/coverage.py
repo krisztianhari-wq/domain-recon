@@ -20,7 +20,11 @@ DONE, ERROR, SKIP_RULE, SKIP_BUDGET, NA, PENDING, NOT_RUN = (
     "done", "error", "skipped_rule", "skipped_budget", "n_a", "pending", "not_run")
 STATES = [DONE, ERROR, SKIP_RULE, SKIP_BUDGET, NA, PENDING, NOT_RUN]
 BUDGET_REASONS = ("budget limit", "time limit")    # a futás vége (agent `reason`), amikor a függő = keret miatt kimaradt
-GAPS = (ERROR, SKIP_RULE, SKIP_BUDGET, PENDING, NOT_RUN)   # „rés”: ami nem kész és nem is értelmetlen
+GAPS = (ERROR, SKIP_RULE, SKIP_BUDGET, PENDING, NOT_RUN)
+# Domain-szintű ellenőrzések (seed regisztrált domainenként egyszer, az alapkör futtatja – 2026-12-09, Codex 8. pont:
+# ezek korábban csak az ügynök döntésén múltak, és időhiánynál kimaradtak). Állapotuk: domains[d]["checks"][tool].
+DOMAIN_CHECKS = ["domain_meta", "related_domains", "code_search", "cloud_buckets", "mobile_app_inventory",
+                 "lookalike_domains"]   # „rés”: ami nem kész és nem is értelmetlen
 _RESOLVE_OK = ("ok", "cname_only", "nxdomain", "no_address")   # a feloldás megtörtént (az eredmény negatív is lehet)
 
 
@@ -110,7 +114,15 @@ def compute(hosts: list[dict], marks: dict | None = None, domains: dict | None =
         if h.get("scope"):
             row["scope"] = h["scope"]
         rows.append(row)
-    return {"checks": CHECKS, "n_hosts": len(rows), "totals": totals, "rows": rows, "final": final_reason is not None}
+    dchecks = {}
+    for d, v in domains.items():
+        ch = (v or {}).get("checks")
+        if ch:
+            dchecks[d] = {c: (ch[c] if c in ch else (PENDING if final_reason is None else
+                                                      (SKIP_BUDGET if final_reason in BUDGET_REASONS else NOT_RUN)))
+                          for c in DOMAIN_CHECKS}
+    return {"checks": CHECKS, "n_hosts": len(rows), "totals": totals, "rows": rows, "final": final_reason is not None,
+            **({"domain_checks": dchecks} if dchecks else {})}
 
 
 def gaps(matrix: dict, limit: int = 80) -> list[dict]:
@@ -133,6 +145,11 @@ def table_rows(matrix: dict) -> list[list]:
     for c in matrix["checks"]:
         t = matrix["totals"][c]
         out.append([c, t[DONE], t[ERROR], t[SKIP_RULE], t[SKIP_BUDGET], t[NA], t[PENDING] + t[NOT_RUN]])
+    dc = matrix.get("domain_checks") or {}
+    for c in DOMAIN_CHECKS if dc else []:          # domainenként egy cella: „domain: <eszköz>” sor
+        st = [v.get(c, PENDING) for v in dc.values()]
+        out.append([f"domain: {c}", st.count(DONE), st.count(ERROR), st.count(SKIP_RULE), st.count(SKIP_BUDGET),
+                    st.count(NA), st.count(PENDING) + st.count(NOT_RUN)])
     return out
 
 

@@ -45,6 +45,8 @@ BASELINE_POSTURE_EXTRA = int(os.getenv("RECON_AI_POSTURE_EXTRA", "5"))   # a lel
 BASELINE_POSTURE_PAR = 4        # egyszerre feldolgozott domain-posture (csak DNS)
 BASELINE_BATCH_PAR = int(os.getenv("RECON_AI_BASELINE_PAR", "2"))   # egyszerre futó portscan-köteg (a közös socket-korlát alatt)
 BASELINE_POSTURE_TIMEOUT = 60   # egy domain DNS/e-mail posture-ének határideje (s)
+BASELINE_INTEL_TIMEOUT = int(os.getenv("RECON_AI_INTEL_TIMEOUT", "120"))   # domain-szintű ellenőrzésenként (s)
+BASELINE_INTEL_MAX = 3          # ennyi seed-domainre fut a domain-szintű kör (a többi az ügynöké)
 # Keret-tartalék a lefedettségre (7. fázis, 2026-12-06): az idő- és pénzkeret RESERVE_FRAC része arra van fenntartva, hogy az
 # alapkör után a lefedettségi mátrix még nem futott (`pending`) cellái a hatóköri szabályok szerint, determinisztikusan,
 # kis kötegekben lefussanak (nincs modellköltség). A felfedező kitérők a tartalékon felüli keretből mennek; a tartalék
@@ -953,6 +955,13 @@ class Agent:
             main["others"] = others
             self.ctx.db.set_posture(self.ctx.scan_id, main)
         lap("posture")
+        # 3) domain-szintű ellenőrzések (2026-12-09): korábban csak az ügynök döntésén múltak, és a yettel.hu-körben az
+        #    időkeret miatt kimaradt a kapcsolódó-domain, kód- és bucket-keresés. Passzívak, egymással párhuzamosan, a
+        #    portszkennelés ELŐTT, eszközönként saját határidővel – így a szkennelés nem szoríthatja ki őket.
+        lines += await self._domain_intel(roots[:BASELINE_INTEL_MAX], left)
+        for d in roots[BASELINE_INTEL_MAX:]:
+            self.ctx.cov.set_domain(d, checks={c: cov.SKIP_BUDGET for c in cov.DOMAIN_CHECKS})
+        lap("domain")
         # 4) port + szolgáltatás-szkennelés a hatókörön belüli (active_allowed) élő hostokon
         dec = await rtools.refresh_scope(self.ctx)
         todo = sorted(h["host"] for h in self.ctx.db.hosts(self.ctx.scan_id)
@@ -982,14 +991,6 @@ class Agent:
                          + (f"; {len(over)} more over the baseline cap" if over else ""))
         else:
             lines.append("no in-scope alive host to scan yet")
-        # 5) lookalike domainek (csak DNS, passzív) – nem alapvető a szkenneléshez, ezért a végére tettük
-        for d in roots:
-            r = await tool("lookalike_domains", domain=d)
-            if r and "error" not in r:
-                lines.append(f"lookalike domains of {d}: {r.get('registered_total', 0)} registered of {r.get('tried', 0)} tried")
-            elif r:
-                lines.append(f"lookalike domains of {d}: failed")
-        lap("lookalike")
         self.ctx.cov.save()
         added = len(self.ctx.db.hosts(self.ctx.scan_id)) - before
         tim = ", ".join(f"{k} {v:.0f}s" for k, v in timings.items())
@@ -999,6 +1000,52 @@ class Agent:
         return ("\n\nThe harness already ran the deterministic baseline (you do not need to repeat it): " + "; ".join(lines)
                 + ". Coverage so far (host x check): " + " | ".join(cov.summary_lines(m)) + ". Deepen from here: new hosts, "
                 "non-web ports, findings, weak posture, hosts left by the baseline cap or time share (coverage_matrix).")
+
+    async def _domain_intel(self, domains: list[str], left) -> list[str]:
+        """A cov.DOMAIN_CHECKS eszközei a seed-domainekre, párhuzamosan. Az állapot a lefedettségbe kerül
+        (domains[d]["checks"]), így a riport és a coverage_matrix is mutatja, ha valami kimaradt. -> kickoff-sorok."""
+        out: list[str] = []
+
+        def args_of(tool: str, d: str) -> dict:
+            label = d.split(".")[0]
+            if tool == "cloud_buckets":
+                return {"keywords": [label]}
+            if tool == "mobile_app_inventory":
+                return {"domain": d, "keywords": [label]}
+            return {"domain": d}
+
+        async def one(tool: str, d: str):
+            t = min(BASELINE_INTEL_TIMEOUT, left())
+            if t < 5:
+                return tool, d, None
+            try:
+                r = await self._exec(tool, {"intent": "harness baseline (deterministic)", "goal_id": 0, **args_of(tool, d)},
+                                     cap=t)
+            except Exception as e:  # noqa: BLE001 – egy eszköz hibája ne állítsa le az alapkört
+                r = {"error": e.__class__.__name__}
+            return tool, d, r
+
+        res = await asyncio.gather(*(one(t, d) for d in domains for t in cov.DOMAIN_CHECKS))
+        for d in domains:
+            states, bits = {}, []
+            for tool, dd, r in res:
+                if dd != d:
+                    continue
+                if r is None:
+                    states[tool] = cov.SKIP_BUDGET
+                    bits.append(f"{tool}: skipped (baseline time share used up)")
+                elif not isinstance(r, dict) or "error" in r:
+                    states[tool] = cov.ERROR
+                    bits.append(f"{tool}: failed")
+                else:
+                    states[tool] = cov.DONE
+                    if tool == "lookalike_domains":
+                        bits.append(f"lookalike: {r.get('registered_total', 0)} registered of {r.get('tried', 0)} tried")
+                    else:
+                        bits.append(f"{tool}: done")
+            self.ctx.cov.set_domain(d, checks=states)
+            out.append(f"domain-level checks of {d}: " + "; ".join(bits))
+        return out
 
     # ----------------------------- fő ciklus -----------------------------
     async def _loop(self, messages: list) -> tuple[str, str]:

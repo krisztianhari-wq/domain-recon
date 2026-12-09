@@ -59,6 +59,27 @@ class LookalikeTest(unittest.TestCase):
         self.assertLessEqual(len(c), lookalike.MAX_CANDIDATES)
         self.assertTrue(all(not d.split(".")[0].startswith("-") for d in c))
 
+    def test_keyword_and_idn_candidates(self):
+        """2026-12-09: márkanév + adathalász-kulcsszó és cirill hasonmás (punycode) jelöltek."""
+        c = dict(lookalike.permutations("yettel.hu"))
+        self.assertEqual(c.get("yettel-login.hu"), "keyword")
+        self.assertEqual(c.get("yettel-login.com"), "keyword")       # a kombók .com alatt is
+        self.assertEqual(c.get("secure-yettel.hu"), "keyword")
+        idn = [d for d, k in c.items() if k == "idn-homoglyph"]
+        self.assertTrue(idn and all(d.startswith("xn--") for d in idn))
+        self.assertIn("уettel.hu", [lookalike.unicode_of(d) for d in idn])   # cirill у
+        self.assertIsNone(lookalike.unicode_of("yettel.hu"))
+        kinds = [k for _, k in lookalike.permutations("yettel.hu")]
+        self.assertEqual(kinds[0], "tld-swap")                        # a vágás előtt a fontos fajták előre
+        self.assertLess(kinds.index("keyword"), kinds.index("omission"))
+
+    def test_scan_marks_idn_unicode(self):
+        async def q(name, qtype="A", timeout=5.0):
+            return (0, ["1.2.3.4"]) if name.startswith("xn--") and qtype == "A" else (0, [])
+        with mock.patch.object(lookalike.nc, "dns_query", q):
+            r = asyncio.run(lookalike.scan("yettel.hu"))
+        self.assertTrue(r["registered"] and all(x.get("unicode") for x in r["registered"]))
+
     def test_scan_keeps_registered_only(self):
         async def q(name, qtype="A", timeout=5.0):
             if name == "exmple.com" and qtype == "MX":

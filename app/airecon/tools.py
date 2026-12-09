@@ -91,7 +91,7 @@ TOOLS = [
                     "are added to the inventory. DNS queries only.",
      "input_schema": _schema({"domains": {"type": "array", "items": {"type": "string"}}, "from_host": _FROM})},
     {"name": "lookalike_domains",
-     "description": "Find registered lookalike / typosquat domains of a domain (omission, swap, homoglyph, TLD swap, ...) "
+     "description": "Find registered lookalike / typosquat domains of a domain (omission, swap, homoglyph, TLD swap, brand+phishing keyword combos such as brand-login, Cyrillic look-alike IDN / punycode, ...) "
                     "with DNS only. These domains belong to third parties: report them as brand / phishing risk, never "
                     "scan or add them to the inventory.",
      "input_schema": _schema({"domain": {"type": "string"}})},
@@ -749,6 +749,8 @@ async def _disco(ctx, a):
 async def _coverage(ctx, a):
     m = ctx.cov.live(ctx.db.hosts(ctx.scan_id))
     out = {"checks": m["checks"], "n_hosts": m["n_hosts"], "totals": m["totals"]}
+    if m.get("domain_checks"):
+        out["domain_checks"] = m["domain_checks"]      # seed-domainenként: domain_meta, related, code, buckets, apps, lookalike
     if a["filter"] == "gaps":
         g = cov.gaps(m, 100)
         out["hosts_with_gaps"] = g
