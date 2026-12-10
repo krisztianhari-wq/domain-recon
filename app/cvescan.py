@@ -538,6 +538,114 @@ def _webapps(body: str, headers, out: list, prods: list | None = None):
               "(actively exploited, CISA KEV)")
 
 
+# ---------------- 2026-12-10: NemesIIS, F5 APM, Cisco ESA, nyílt Forti-kezelőfelület ----------------
+# Mind jelenlét-alapú (a javítottság kívülről nem látszik), csak a root válasz fejléce/törzse + a /ui/ útvonal.
+_IIS_RE = re.compile(r"(?i)Microsoft-IIS/(\d+)\.(\d+)")
+_ASPX_LOC = re.compile(r"(?i)\.(?:aspx|ashx|asmx|axd)\b|/owa/")
+_APM_RE = re.compile(r"(?i)\b(?:MRHSession|LastMRH_Session|F5_ST)=|/my\.policy|/vdesk/")
+_ESA_TITLE = re.compile(r"(?i)<title>[^<]*(?:Cisco (?:Secure )?Email (?:Security|Gateway)|IronPort)")
+_FORTI_MGMT = re.compile(r"(?i)<title>\s*(FortiManager|FortiAnalyzer)\b")
+
+
+def _add_once(out: list, f: dict) -> None:
+    if not any(x.get("id") == f["id"] for x in out):
+        out.append(f)
+
+
+def _nemesiis(body: str, headers, out: list, location: str = "") -> None:
+    """NemesIIS – CVE-2026-142748 (klasszikus ASP.NET dinamikus fordítás, hitelesítés nélküli RCE egy kéréssel; KEV,
+    tömegesen kihasználva 2026-12-09 óta). Érintett: .NET Framework 3.5 / 4.6.2 / 4.7–4.7.2 / 4.8–4.8.1 klasszikus ASP.NET;
+    ASP.NET Core (Kestrel) nem. Javítás: 2026-12-08-i .NET Framework biztonsági frissítés + újraindítás. Az
+    X-AspNet-Version minden 4.x-en 4.0.30319 → a javítottság kívülről nem olvasható, jelenlét-alapú lelet."""
+    def hv(k):
+        try:
+            return str(headers.get(k, "") or "")
+        except Exception:  # noqa: BLE001
+            return ""
+    srv, pb, sc = hv("server"), hv("x-powered-by"), hv("set-cookie")
+    if re.search(r"(?i)kestrel", srv):
+        return
+    classic = bool(hv("x-aspnet-version") or hv("x-aspnetmvc-version") or "ASP.NET_SessionId" in sc
+                   or hv("x-feserver") or "__VIEWSTATE" in (body or "")[:120000] or _ASPX_LOC.search(location or ""))
+    iis = _IIS_RE.search(srv)
+    if not (classic or (iis and re.search(r"(?i)\bASP\.NET\b", pb))):
+        return
+    sev, ev_os, ev_os_en = "medium", "", ""
+    if iis:
+        v = (int(iis.group(1)), int(iis.group(2)))
+        if v <= (7, 5):
+            sev = "high"
+            ev_os = f"; IIS {v[0]}.{v[1]} → Windows Server 2008 / 2008 R2 – erre nincs javítás, elszigetelni vagy kivezetni"
+            ev_os_en = f"; IIS {v[0]}.{v[1]} → Windows Server 2008 / 2008 R2 – no fix, isolate or retire"
+        elif v <= (8, 5):
+            ev_os = f"; IIS {v[0]}.{v[1]} → Windows Server 2012 / 2012 R2 – javítás csak ESU-val"
+            ev_os_en = f"; IIS {v[0]}.{v[1]} → Windows Server 2012 / 2012 R2 – fix only with ESU"
+    _add_once(out, _f("nemesiis-142748", "CVE-2026-142748", sev,
+                      "Klasszikus ASP.NET (IIS) — NemesIIS CVE-2026-142748 ellenőrizendő (KEV)",
+                      "Classic ASP.NET (IIS) — verify NemesIIS CVE-2026-142748 (KEV)",
+                      "Klasszikus ASP.NET jel (X-AspNet-Version / ASP.NET süti / .aspx / Exchange); a javítottság kívülről nem "
+                      "olvasható. Hitelesítés nélküli RCE egy kéréssel, tömegesen kihasználva 2026-12-09 óta (CISA KEV). Javítás: "
+                      "a 2026-12-08-i .NET Framework frissítés + újraindítás; gyanú esetén a machineKey cseréje is kell" + ev_os,
+                      "Classic ASP.NET signal (X-AspNet-Version / ASP.NET cookie / .aspx / Exchange); patch level is not readable "
+                      "externally. Unauthenticated one-request RCE, mass-exploited since 2026-12-09 (CISA KEV). Fix: the "
+                      "2026-12-08 .NET Framework update + restart; rotate the machineKey if compromise is suspected" + ev_os_en,
+                      "fingerprint"))
+
+
+def _dec10(body: str, headers, out: list, location: str = "") -> None:
+    def hv(k):
+        try:
+            return str(headers.get(k, "") or "")
+        except Exception:  # noqa: BLE001
+            return ""
+    b = (body or "")[:60000]
+    _nemesiis(body, headers, out, location)
+    # F5 BIG-IP APM – CVE-2026-145717 (TMM, hitelesítés nélküli kódfuttatás, CVSS 9,8; KEV 12-09; K000163963).
+    # Csak APM + VDI-profil esetén; érintett 17.1.0–17.1.3, 17.5.0–17.5.1, 21.1.0 – javítás: engineering hotfix.
+    if _APM_RE.search(hv("set-cookie")) or _APM_RE.search(location or ""):
+        _add_once(out, _f("f5-apm-145717", "CVE-2026-145717", "medium",
+                          "F5 BIG-IP APM észlelve — CVE-2026-145717 ellenőrizendő (KEV)",
+                          "F5 BIG-IP APM detected — verify CVE-2026-145717 (KEV)",
+                          "APM hozzáférési felület (MRHSession süti / my.policy); a verzió és a VDI-profil kívülről nem "
+                          "látszik. Csak VDI-profillal érintett: 17.1.0–17.1.3, 17.5.0–17.5.1, 21.1.0 – javítás az F5 "
+                          "K000163963 hotfixe (aktívan kihasználva, CISA KEV)",
+                          "APM access surface (MRHSession cookie / my.policy); version and VDI profile are not visible "
+                          "externally. Affected only with a VDI profile: 17.1.0–17.1.3, 17.5.0–17.5.1, 21.1.0 – fix: F5 "
+                          "K000163963 hotfix (actively exploited, CISA KEV)", "fingerprint"))
+    if _ESA_TITLE.search(b):
+        _esa(out, "webfelület", "web interface")
+    _forti_mgmt(b, out)
+
+
+def _esa(out: list, where_hu: str, where_en: str) -> None:
+    # Cisco Secure Email Gateway (AsyncOS) – CVE-2026-131530 (Anti-Spam fejléc-feldolgozás, root RCE e-maillel; KEV 12-09).
+    _add_once(out, _f("cisco-esa-131530", "CVE-2026-131530", "medium",
+                      "Cisco Secure Email Gateway észlelve — CVE-2026-131530 ellenőrizendő (KEV)",
+                      "Cisco Secure Email Gateway detected — verify CVE-2026-131530 (KEV)",
+                      f"AsyncOS / IronPort jel ({where_hu}); a verzió kívülről nem olvasható. Hitelesítés nélküli, root "
+                      "szintű kódfuttatás egy speciális e-maillel (cisco-sa-esa-code-inj-8zUTerfW; aktívan kihasználva, CISA KEV)",
+                      f"AsyncOS / IronPort signal ({where_en}); the version is not readable externally. Unauthenticated "
+                      "root-level code execution via a crafted e-mail (cisco-sa-esa-code-inj-8zUTerfW; actively exploited, CISA KEV)",
+                      "fingerprint"))
+
+
+def _forti_mgmt(body: str, out: list) -> None:
+    m = _FORTI_MGMT.search(body or "")
+    if not m:
+        return
+    prod = m.group(1)
+    _add_once(out, _f("forti-mgmt-exposed", "CVE-2024-47575", "medium",
+                      f"{prod} kezelőfelület az interneten — CVE-2024-47575 (FortiJump) ellenőrizendő",
+                      f"{prod} management interface exposed — verify CVE-2024-47575 (FortiJump)",
+                      f"{prod} bejelentkező oldal kívülről elérhető; a verzió hitelesítés nélkül nem olvasható. A nyílt "
+                      "FortiManager/FortiAnalyzer okozta a FortiJump-incidenst (CVE-2024-47575, hitelesítés nélküli RCE, CISA KEV, "
+                      "tömeges konfigurációlopás) – a kezelőfelületet VPN vagy IP-szűrés mögé kell tenni",
+                      f"{prod} login page reachable from the internet; the version is not readable without authentication. "
+                      "Exposed FortiManager/FortiAnalyzer led to the FortiJump incident (CVE-2024-47575, unauthenticated RCE, "
+                      "CISA KEV, mass config theft) – put the management interface behind VPN or an IP allowlist",
+                      "fingerprint"))
+
+
 _OWA_BUILD = re.compile(r"/owa/auth/(\d+\.\d+\.\d+\.\d+)/")
 
 
@@ -605,7 +713,13 @@ def _probe_sap(status: int, body: str, out: list, prods: list | None = None):
               "(CVSS 6.5; CISA KEV)")
 
 
-_PATH_PROBES = (("/owa/auth/logon.aspx", _probe_exchange), ("/ui/", _probe_vcenter),
+def _probe_ui(status: int, body: str, out: list, prods: list | None = None):
+    _probe_vcenter(status, body, out, prods)
+    if status == 200:
+        _forti_mgmt(body[:60000], out)
+
+
+_PATH_PROBES = (("/owa/auth/logon.aspx", _probe_exchange), ("/ui/", _probe_ui),
                 ("/geoserver/web/", _probe_geoserver), ("/axis/", _probe_axis), ("/irj/portal", _probe_sap))
 
 
@@ -750,6 +864,10 @@ async def fingerprint_cves(client, host: str, ports: list[int] | None = None,
         _webapps(body, headers, out, prods)
     except Exception:  # noqa: BLE001
         pass
+    try:                                     # 2026-12-10: NemesIIS, F5 APM, Cisco ESA, Forti-kezelőfelület
+        _dec10(body, headers, out, location)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         await _path_probes(client, root_base, out, drupal, prods)
     except Exception:  # noqa: BLE001
@@ -816,6 +934,8 @@ def _banner_findings_one(banner: str, port, out: list) -> None:
                       "CVE-2025-32433 ellen (javítva OTP-25.3.2.20 / 26.2.5.11 / 27.3.3; aktívan kihasználva, CISA KEV)",
                       f"Erlang/OTP SSH server (port {port}) — banner does not reveal the OTP version; check against "
                       "CVE-2025-32433 (fixed OTP-25.3.2.20 / 26.2.5.11 / 27.3.3; actively exploited, CISA KEV)", "version"))
+    if re.search(r"(?i)IronPort|AsyncOS|Cisco Secure Email", b):
+        _esa(out, f"SMTP banner, {port}. port", f"SMTP banner, port {port}")
     # Exim – CVE-2023-42115 (OOB write az EXTERNAL authenticatorban, RCE). Sebezhető < 4.96.1, csak ha az
     # EXTERNAL authenticator aktív. A verzió az SMTP-bannerből ("220 host ESMTP Exim 4.xx …").
     m = _EXIM_RE.search(b)
@@ -868,7 +988,7 @@ def banner_cves(ports: list, prods: list | None = None) -> list:
 PRESENCE_IDS = {"erlang-ssh-rce", "ivanti-ics-104935", "netscaler-88771", "fortimail-104286", "java4shell-hint",
                 "drupal-installer-132165", "exchange-owa-145693", "vcenter-123890", "geoserver-120705",
                 "expressway-76466", "micollab-awv", "roller-129448", "hfs-61500", "xo-133469", "monai-133968", "axis-90436",
-                "sap-ep-42884"}
+                "sap-ep-42884", "nemesiis-142748", "f5-apm-145717", "cisco-esa-131530", "forti-mgmt-exposed"}
 
 # Kívülről nem látható feltételhez kötött CVE-k (a kézi szabályok tudása): a vulndb-találat súlyossága legfeljebb
 # ennyi, és a bizonyíték kimondja a feltételt. (max_severity vagy None, HU, EN)
