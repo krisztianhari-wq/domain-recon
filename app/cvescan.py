@@ -563,11 +563,14 @@ def _nemesiis(body: str, headers, out: list, location: str = "") -> None:
         except Exception:  # noqa: BLE001
             return ""
     srv, pb, sc = hv("server"), hv("x-powered-by"), hv("set-cookie")
-    if re.search(r"(?i)kestrel", srv):
+    # Kizárva: ASP.NET Core (Kestrel) és a Microsoft-üzemeltette SaaS (Dynamics 365 / Power Apps portál) – utóbbit a
+    # Microsoft javítja. Az X-FEServer csak IIS mellett számít: az Exchange Online (autodiscover → outlook.com) is küldi.
+    if re.search(r"(?i)kestrel", srv) or "Dynamics365Portal" in sc:
         return
-    classic = bool(hv("x-aspnet-version") or hv("x-aspnetmvc-version") or "ASP.NET_SessionId" in sc
-                   or hv("x-feserver") or "__VIEWSTATE" in (body or "")[:120000] or _ASPX_LOC.search(location or ""))
     iis = _IIS_RE.search(srv)
+    classic = bool(hv("x-aspnet-version") or hv("x-aspnetmvc-version") or "ASP.NET_SessionId" in sc
+                   or (iis and hv("x-feserver")) or "__VIEWSTATE" in (body or "")[:120000]
+                   or _ASPX_LOC.search(location or ""))
     if not (classic or (iis and re.search(r"(?i)\bASP\.NET\b", pb))):
         return
     sev, ev_os, ev_os_en = "medium", "", ""

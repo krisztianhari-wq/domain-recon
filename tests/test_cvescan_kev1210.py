@@ -42,6 +42,12 @@ class NemesIISTest(unittest.TestCase):
         self.assertEqual(d10(headers={"Set-Cookie": ".AspNetCore.Antiforgery.x=1"}), [])
         self.assertEqual(d10(headers={"Server": "nginx"}, location="https://x/home "), [])
 
+    def test_microsoft_saas_excluded(self):
+        # Exchange Online autodiscover (http-n 301, csak X-FEServer, IIS-fejléc nélkül)
+        self.assertEqual(d10(headers={"X-FEServer": "VI6PEPF00000207"}, location="https://autodiscover.example/ "), [])
+        # Power Apps / Dynamics 365 portál: __VIEWSTATE van, de a Microsoft üzemelteti
+        self.assertEqual(d10('<input name="__VIEWSTATE">', {"Set-Cookie": "Dynamics365PortalAnalytics=x; ARRAffinity=y"}), [])
+
 
 class ApmEsaFortiTest(unittest.TestCase):
     def test_f5_apm(self):
