@@ -39,6 +39,7 @@ from . import probe_services
 from . import pqscan, tlsposture
 from . import seocheck
 from . import takeover
+from . import contentdiff
 from . import edge
 from . import apiinv
 from . import supply
@@ -124,7 +125,8 @@ def scannable(ip: str, allow_private: bool) -> bool:
 TLS_MAX_PORTS = 4    # hostonként ennyi TLS-portra készül TLS-posture (RECON_TLS_POSTURE=0 kikapcsolja)
 EDGE_PORTS = (443, 80)   # CDN/felhő-IP-n csak ezek, a host nevére (nincs portszken: az edge más ügyfeleké is)
 PQ_MAX_PORTS = 6     # hostonként ennyi TLS-portot mér a kvantum-próba (portonként 1–3 rövid kapcsolat)
-_ACTIVE_FIELDS = ("ports", "scanned", "edge_scan", "tech", "exposed_flags", "vuln", "pq", "tls", "takeover", "tls_sans", "favicon")
+_ACTIVE_FIELDS = ("ports", "scanned", "edge_scan", "tech", "exposed_flags", "vuln", "pq", "tls", "takeover", "tls_sans", "favicon",
+                   "content_hash", "content_len", "content_diff")
 # Shodan InternetDB (kulcs nélküli, nem kereskedelmi célra ingyenes passzív adat): IP-nként egy kérés, ~2/s.
 INTERNETDB = os.getenv("RECON_INTERNETDB", "1") == "1"
 INTERNETDB_MAX = int(os.getenv("RECON_INTERNETDB_MAX", "200"))
@@ -579,6 +581,10 @@ class Engine:
         self._register()
         try:
             inv = {h["host"]: h for h in self.db.hosts(self.id)}
+            # tartalom-diffhez: az előző lezárt KLASSZIKUS (nem AI Recon) vizsgálat hostjai, hash-ükkel
+            prev_scan = self.db.latest_classic_scan(self.domain, contentdiff.MAX_AGE_DAYS * 86400)
+            prev_hosts = ({h["host"]: h for h in self.db.hosts(prev_scan["id"])}
+                          if prev_scan and prev_scan["id"] != self.id else {})
             ok = lambda ip, d: scannable(ip, self.allow_private) and (ip_allowed is None or ip_allowed(ip, d))  # noqa: E731
             # CDN/felhő-IP (ip_allowed elutasítja): nincs portszken (más ügyfeleké is), de a host saját nevére
             # (SNI/Host) a szabványos webportok (EDGE_PORTS) mérhetők – így a TLS/PQ/CVE nem marad ki.
@@ -625,6 +631,13 @@ class Engine:
                             if web:
                                 base = f"{web[0]}://{host}" if web[1] in (80, 443) else f"{web[0]}://{host}:{web[1]}"
                                 d["favicon"] = await favicon.fetch(client, base, self.ftimeout)
+                                web_port = next((p for p in ports_out if p["port"] == web[1]), None)
+                                whttp = (web_port or {}).get("http") or {}
+                                if whttp.get("content_hash"):
+                                    d["content_hash"], d["content_len"] = whttp["content_hash"], whttp["content_len"]
+                                    prev = prev_hosts.get(host)
+                                    if prev and prev.get("content_hash") and prev["content_hash"] != whttp["content_hash"]:
+                                        d["content_diff"] = contentdiff.diff_finding(prev.get("content_len"), whttp["content_len"])
                             # app-higiénia (OIDC-metaadat + security-fejlécek/cookie + opc. open-redirect)
                             try:
                                 extra = await oidccheck.app_findings(

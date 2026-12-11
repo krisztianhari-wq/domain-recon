@@ -14,6 +14,7 @@ import socket
 import ssl
 import time
 
+from . import contentdiff
 from .ports import HTTP_PORTS, TLS_PORTS
 
 _TITLE = re.compile(rb"<title[^>]*>(.*?)</title>", re.I | re.S)
@@ -308,12 +309,20 @@ async def probe_http(host: str, ip: str, port: int, tls: bool, timeout: float = 
             tech.append(lbl)
         have.add(lbl.lower())
     tech = tech[:24]
+    ctype = (headers.get("content-type") or "").split(";")[0].strip().lower()
+    chash = clen = None
+    if not ctype or "html" in ctype:
+        stripped = contentdiff.strip_noise(body_txt)
+        if stripped:
+            chash, clen = contentdiff.content_hash(stripped), len(stripped)
     return {"scheme": scheme, "status": status, "server": server, "title": title or None,
             "powered_by": headers.get("x-powered-by"), "tech": tech,
             "tech_detail": [x for x in found if x["version"]][:20] or None,   # verziós találatok (CVE-illesztéshez)
             # a SEO-jelöltszűréshez: hova irányít, és HTML-e a válasz
             "location": (headers.get("location") or "")[:300] or None,
-            "ctype": (headers.get("content-type") or "").split(";")[0].strip().lower()[:80] or None,
+            "ctype": ctype[:80] or None,
+            # tartalom-diffhez (app/contentdiff.py): zajszűrt (script/style/komment nélküli) szöveg hash-e és hossza
+            "content_hash": chash, "content_len": clen,
             # CDN/WAF-felismeréshez (app/edge.py): a válaszfejlécek kis, rögzített részhalmaza
             "edge_hdr": {k: headers[k][:120] for k in _EDGE_HDR if k in headers} or None}
 

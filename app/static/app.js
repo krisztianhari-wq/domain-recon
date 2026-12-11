@@ -864,6 +864,7 @@ function worstVuln(h) {
 function badges(h) {
   let b = "";
   if (hasTakeover(h)) { const st = tkLabel(h.takeover); b += `<span class="bdg bad" data-tip="${esc(explainRec("takeover"))}">takeover: ${esc(h.takeover.service)} (${st})</span>`; }
+  if (h.content_diff) { const cd = h.content_diff; b += `<span class="bdg ${cd.severity === "low" ? "warn" : ""}" data-tip="${esc(fl(cd, "evidence"))}">${esc(t("content_changed"))}</span>`; }
   (h.cve || []).forEach(v => { const c = cvex(v); b += `<span class="bdg ${SEVCLS[v.severity] || "bad"}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}${c}</span>`; });
   (h.vuln || []).forEach(v => { b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}</span>`; });
   (h.svc || []).forEach(v => { const c = cvex(v); const vs = v.version ? " " + esc(v.version) : ""; b += `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence") || fl(v, "title"))}">${esc(v.product)}${vs}${c}</span>`; });
@@ -1027,6 +1028,8 @@ function renderDetail(h) {
      · <a href="https://www.shodan.io/search?query=${encodeURIComponent("http.favicon.hash:" + h.favicon.hash)}" target="_blank" rel="noopener noreferrer">Shodan</a></div>` : "";
   const exp = (h.exposed_flags && h.exposed_flags.length) ? `<div class="kv" data-tip="${esc(explainRec("exposed"))}"><b>${t("d_exposed")}:</b> ${h.exposed_flags.map(x => `<span class="tag san">${esc(x)}</span>`).join(" ")}</div>` : "";
   const vuln = (h.vuln && h.vuln.length) ? `<div class="kv"><b>${t("d_vuln")}:</b> ${h.vuln.map(v => `<span class="bdg ${SEVCLS[v.severity] || ""}" data-tip="${esc(fl(v, "evidence"))}">${esc(v.severity)}: ${esc(fl(v, "title"))}</span>`).join(" ")}</div>` : "";
+  const cdiff = h.content_diff ? `<div class="kv" data-tip="${esc(explainRec("content_diff"))}"><b>${t("d_content_diff")}:</b>
+     <span class="bdg ${h.content_diff.severity === "low" ? "warn" : ""}">${esc(fl(h.content_diff, "title"))}</span></div>` : "";
   const cve = cveBlock(h);
   const svc = svcBlock(h);
   const pq = (h.pq && h.pq.kex ? pqBlock(h.pq) : "") + ktBlock(h) + tlsBlock(h);
@@ -1056,7 +1059,7 @@ function renderDetail(h) {
   return `<div class="detail">
     <div class="kv">${h.cname ? `<span data-tip="${esc(explainRec("cname"))}"><b>${t("d_cname")}:</b> ${esc(h.cname)}</span>` : ""}
       <span><b>${t("d_source")}:</b> ${h.source_brute ? "brute" : "passzív"}</span></div>
-    ${ipsTable}${tk}${cve}${svc}${vuln}${pq}${tech}${fav}${exp}${sans}${portsTbl}${full}</div>`;
+    ${ipsTable}${tk}${cve}${svc}${vuln}${cdiff}${pq}${tech}${fav}${exp}${sans}${portsTbl}${full}</div>`;
 }
 
 async function startScanFor(host) {   // egy domain teljes passzív vizsgálata a leltárból

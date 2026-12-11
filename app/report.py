@@ -249,6 +249,8 @@ def _host_clean(h: dict) -> dict:
         out["supply_chain"] = _supply_clean(h["supply"])
     if h.get("takeover") and h["takeover"].get("service"):
         out["takeover"] = h["takeover"]
+    if h.get("content_diff"):
+        out["content_diff"] = h["content_diff"]
     if h.get("pq") and h["pq"].get("kex"):
         pq = h["pq"]
         out["quantum"] = [{"port": x.get("port"), "verdict": x.get("verdict"), "auth": x.get("auth"),
@@ -834,6 +836,11 @@ def _host_md(h: dict) -> str:
         lines.append("")
         lines.append(f"**Lehetséges takeover:** {t['service']} → {t.get('cname','')} "
                      f"({_tk_txt(t)})" + (f" — {t['evidence']}" if t.get("evidence") else ""))
+    # tartalom-változás (best-effort jelzés, nem biztonsági lelet)
+    if h.get("content_diff"):
+        cd = h["content_diff"]
+        lines.append("")
+        lines.append(f"**Tartalomváltozás:** {cd['title']} — {cd['evidence']}")
     # kitettség
     if h.get("exposed_flags"):
         lines.append("")
@@ -1158,7 +1165,7 @@ _RT = {
    "attn":"⚠ Figyelmet igénylő hostok","live":"Élő hostok","dead":"Nem élő / fel nem oldott",
    "b_tk":"TAKEOVER","b_exp":"KITETT","b_live":"élő","b_dead":"nem él",
    "ip":"IP","cname":"CNAME","source":"Forrás","brute":"brute","psv":"passzív","tech":"Technológia",
-   "takeover":"Lehetséges takeover","confirmed":"megerősítve","suspected":"gyanús",
+   "takeover":"Lehetséges takeover","confirmed":"megerősítve","suspected":"gyanús","content_diff":"Tartalomváltozás",
    "cve_ver":"Ismert CVE — verzió alapján","cve_fp":"Ismert CVE — ujjlenyomat alapján","vuln":"Kitettség / sebezhetőség",
    "exposed_svc":"Kitett szolgáltatás","svc_tools":"Kitett eszközök (AI / low-code / monitoring)","disco_sec":"Content discovery (útfelderítés)","supply_sec":"Ellátási lánc (külső erőforrások)","pq":"Kvantum-reziliencia (TLS)",
    "pq_hybrid":"kvantum-biztos (hibrid ML-KEM)","pq_classical":"klasszikus — HNDL-kockázat","pq_unknown":"nem eldönthető",
@@ -1176,7 +1183,7 @@ _RT = {
    "attn":"⚠ Hosts needing attention","live":"Live hosts","dead":"Dead / unresolved",
    "b_tk":"TAKEOVER","b_exp":"EXPOSED","b_live":"live","b_dead":"dead",
    "ip":"IP","cname":"CNAME","source":"Source","brute":"brute","psv":"passive","tech":"Technology",
-   "takeover":"Possible takeover","confirmed":"confirmed","suspected":"suspected",
+   "takeover":"Possible takeover","confirmed":"confirmed","suspected":"suspected","content_diff":"Content change",
    "cve_ver":"Known CVE — by version","cve_fp":"Known CVE — by fingerprint","vuln":"Exposure / vulnerability",
    "exposed_svc":"Exposed service","svc_tools":"Exposed tools (AI / low-code / monitoring)","disco_sec":"Content discovery (paths)","supply_sec":"Supply chain (external resources)","pq":"Quantum resilience (TLS)",
    "pq_hybrid":"quantum-safe (hybrid ML-KEM)","pq_classical":"classical — HNDL risk","pq_unknown":"inconclusive",
@@ -1291,6 +1298,10 @@ def _host_html(h: dict, t: dict, lang: str = "hu", focus: str = "full", cvefilte
         tk = h["takeover"]
         out.append(f'<p class="warn"><b>{t["takeover"]}:</b> {E(tk["service"])} → {E(tk.get("cname",""))} '
                    f'({E(_tk_txt(tk, lang))})</p>')
+    if h.get("content_diff"):
+        cd = h["content_diff"]
+        out.append(f'<p class="{"warn" if cd["severity"] == "low" else "muted"}"><b>{t["content_diff"]}:</b> '
+                   f'{E(_fl(cd, lang, "title"))}</p>')
     _find_list(ver_cves, t["cve_ver"])
     _find_list(fp_cves, t["cve_fp"])
     _find_list(h.get("vuln") or [], t["vuln"])
